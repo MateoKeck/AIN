@@ -33,6 +33,21 @@ test('what the reader does not want is left out, not switched on', () => {
   assert.deepEqual(u('politics, but not US politics').excluded, ['us']);
 });
 
+test('dotted abbreviations are read as words, not sentence ends', () => {
+  assert.deepEqual(u('U.S. politics and A.I. regulation').topics, ['us', 'politics', 'tech']);
+  assert.deepEqual(u('U.S. politics and A.I. regulation').interests, ['US politics', 'AI regulation']);
+  assert.deepEqual(u('A.I.').topics, ['tech']);
+  assert.deepEqual(u('tell us about science').topics, ['science'], '"us" the pronoun is not the country');
+  assert.ok(u('E.U. trade rules').topics.includes('world'));
+});
+
+test('"anything but" is an exclusion', () => {
+  const r = u('anything but politics');
+  assert.deepEqual(r.excluded, ['politics']);
+  assert.ok(!r.topics.includes('politics') && r.topics.length === available.length - 1);
+  assert.deepEqual(r.interests, []);
+});
+
 test('"everything" means every section, minus any that were ruled out', () => {
   assert.equal(u('a bit of everything').topics.length, available.length);
   const r = u('everything except politics');

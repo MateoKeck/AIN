@@ -10,14 +10,14 @@
   <title>AINA</title>
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="icon" href="/icon.svg" type="image/svg+xml">
-  <link rel="apple-touch-icon" href="/icon.svg">
+  <link rel="apple-touch-icon" href="/icon-180.png">
   <link rel="stylesheet" href="/styles.css">
 </head>
 <body data-tab="read">
   <a class="skip-link" href="#main">Skip to today’s edition</a>
 
   <header class="appbar" id="top">
-    <a class="brand" href="#read" aria-label="Home">
+    <a class="brand" href="#read" title="Home">
       <span class="brand-mark" aria-hidden="true"></span>
       <span class="brand-name" data-brand="name">AINA</span>
     </a>
@@ -44,11 +44,11 @@
         <p class="tagline" data-brand="tagline">Your news. Your way.</p>
         <nav id="sectionNav" class="section-nav" aria-label="Sections"></nav>
       </div>
-      <div id="app" aria-live="polite"><p class="loading">Preparing your edition…</p></div>
+      <div id="app"><p class="loading">Preparing your edition…</p></div>
       <footer class="colophon">
         <p>Stories run only when they pass our source checks. Ranking never uses clicks or engagement.</p>
         <p><button id="aboutBtn" type="button" class="text-btn">Sources, licences and how this edition is made</button></p>
-        <p class="muted" id="signOutLine" hidden><a href="/logout">Sign out</a></p>
+        <p class="muted" id="signOutLine" hidden><a href="/logout" id="signOut">Sign out</a></p>
       </footer>
     </section>
     <section id="view-listen" class="view" aria-label="Listen" hidden></section>
@@ -114,9 +114,9 @@
     </div>
   </section>
 
-  <dialog id="prefsDialog" class="sheet">
+  <dialog id="prefsDialog" class="sheet" aria-labelledby="prefsDialogTitle">
     <form method="dialog">
-      <div class="sheet-head"><h2>Preferences</h2><button value="cancel" class="icon-btn" aria-label="Close" formnovalidate><span data-icon="close"></span></button></div>
+      <div class="sheet-head"><h2 id="prefsDialogTitle">Preferences</h2><button type="button" data-close="cancel" class="icon-btn" aria-label="Close"><span data-icon="close"></span></button></div>
       <div class="sheet-body">
         <h3>Your interests</h3>
         <label class="field" for="prefsDescribe">In your own words
@@ -170,29 +170,29 @@
         </label>
       </div>
       <menu>
-        <button value="cancel" class="text-btn" formnovalidate>Cancel</button>
+        <button type="button" data-close="cancel" class="text-btn">Cancel</button>
         <button value="save" class="primary" id="savePrefs">Save</button>
       </menu>
     </form>
   </dialog>
 
-  <dialog id="savedDialog" class="sheet">
+  <dialog id="savedDialog" class="sheet" aria-labelledby="savedDialogTitle">
     <form method="dialog">
-      <div class="sheet-head"><h2>Saved stories</h2><button value="close" class="icon-btn" aria-label="Close"><span data-icon="close"></span></button></div>
+      <div class="sheet-head"><h2 id="savedDialogTitle">Saved stories</h2><button type="button" data-close="close" class="icon-btn" aria-label="Close"><span data-icon="close"></span></button></div>
       <div class="sheet-body"><ul id="savedList" class="saved-list"></ul></div>
     </form>
   </dialog>
 
-  <dialog id="aboutDialog" class="sheet">
+  <dialog id="aboutDialog" class="sheet" aria-labelledby="aboutDialogTitle">
     <form method="dialog">
-      <div class="sheet-head"><h2>How this edition is made</h2><button value="close" class="icon-btn" aria-label="Close"><span data-icon="close"></span></button></div>
+      <div class="sheet-head"><h2 id="aboutDialogTitle">How this edition is made</h2><button type="button" data-close="close" class="icon-btn" aria-label="Close"><span data-icon="close"></span></button></div>
       <div class="sheet-body" id="aboutBody"></div>
     </form>
   </dialog>
 
-  <dialog id="exportDialog" class="sheet narrow">
+  <dialog id="exportDialog" class="sheet narrow" aria-labelledby="exportDialogTitle">
     <form method="dialog">
-      <div class="sheet-head"><h2>Save as a video</h2><button value="close" class="icon-btn" aria-label="Close" id="exportClose"><span data-icon="close"></span></button></div>
+      <div class="sheet-head"><h2 id="exportDialogTitle">Save as a video</h2><button type="button" data-close="close" class="icon-btn" aria-label="Close" id="exportClose"><span data-icon="close"></span></button></div>
       <div class="sheet-body" id="exportBody"></div>
     </form>
   </dialog>

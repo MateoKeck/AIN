@@ -1,5 +1,7 @@
 import './env.js';
 import http from 'node:http';
+import crypto from 'node:crypto';
+import { gzipSync, brotliCompressSync, constants as ZLIB } from 'node:zlib';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -32,12 +34,28 @@ const SECURITY = {
   'content-security-policy': "default-src 'self'; img-src 'self' data:; media-src 'self' blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
 };
 // Reachable without signing in: only what the sign-in page itself needs.
-const PUBLIC_PATHS = new Set(['/login', '/login.js', '/styles.css', '/icon.svg', '/manifest.webmanifest', '/api/login']);
+const PUBLIC_PATHS = new Set(['/login', '/login.js', '/styles.css', '/icon.svg', '/icon-180.png', '/icon-192.png', '/icon-512.png', '/manifest.webmanifest', '/api/login']);
+
+// Text compresses to roughly a fifth of its size, which matters on a phone connection. Audio and
+// images are already compressed, and ranged responses must keep their exact bytes.
+const COMPRESSIBLE = /^(text\/|application\/(json|javascript|manifest\+json)|image\/svg\+xml)/;
+const MIN_COMPRESS_BYTES = 1024;
+function compress(req, headers, body) {
+  if (!body || headers['content-encoding'] || headers['content-range']) return body;
+  if (!COMPRESSIBLE.test(String(headers['content-type'] || '')) || Buffer.byteLength(body) < MIN_COMPRESS_BYTES) return body;
+  headers.vary = 'accept-encoding';
+  const accept = String(req.headers['accept-encoding'] || '');
+  if (/\bbr\b/.test(accept)) { headers['content-encoding'] = 'br'; return brotliCompressSync(body, { params: { [ZLIB.BROTLI_PARAM_QUALITY]: 4 } }); }
+  if (/\bgzip\b/.test(accept)) { headers['content-encoding'] = 'gzip'; return gzipSync(body, { level: 6 }); }
+  return body;
+}
 
 function send(req, res, code, headers, body) {
-  res.writeHead(code, { ...SECURITY, ...headers });
-  if (req.method !== 'HEAD' && body) meter.bytes(TYPE_KIND(String(headers['content-type'] || '')), Buffer.byteLength(body));
-  res.end(req.method === 'HEAD' ? undefined : body);
+  const out = { ...headers };
+  const payload = compress(req, out, body);
+  res.writeHead(code, { ...SECURITY, ...out });
+  if (req.method !== 'HEAD' && payload) meter.bytes(TYPE_KIND(String(out['content-type'] || '')), Buffer.byteLength(payload));
+  res.end(req.method === 'HEAD' ? undefined : payload);
 }
 const json = (req, res, code, body, headers = {}) => send(req, res, code, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', ...headers }, JSON.stringify(body));
 const clientIp = (req) => String(req.headers['x-forwarded-for'] || '').split(',')[0].trim() || req.socket.remoteAddress || 'unknown';
@@ -117,6 +135,7 @@ async function handleApi(req, url, res) {
       const name = `${BRAND.name.toLowerCase()}-briefing-${new Date(rundown.generatedAt).toISOString().slice(0, 10)}.${ep.ext}`;
       return sendAudio(req, res, ep.buf, ep.mime, { 'content-disposition': `${url.searchParams.get('download') === '1' ? 'attachment' : 'inline'}; filename="${name}"`, 'cache-control': 'private, max-age=3600' });
     } catch (e) {
+      if (e.code !== 'BUDGET') console.warn(`[episode] could not build the episode file: ${e.message}`);
       return json(req, res, 503, { error: e.code === 'BUDGET' ? 'daily voice budget reached' : 'voice service unavailable' });
     }
   }
@@ -164,9 +183,12 @@ async function serveStatic(req, url, res) {
   try {
     const data = await readFile(file);
     // no-cache = always revalidate, so UI updates reach installed apps immediately.
-    const headers = { 'content-type': MIME[path.extname(file)] || 'application/octet-stream', 'cache-control': 'no-cache' };
+    // The tag lets a revalidation come back as an empty "not modified" instead of the whole file.
+    const etag = `"${crypto.createHash('sha1').update(data).digest('base64url').slice(0, 20)}"`;
+    const headers = { 'content-type': MIME[path.extname(file)] || 'application/octet-stream', 'cache-control': 'no-cache', etag };
     // An anonymous device id, used only to count active readers for cost-per-user reporting.
     if (p === '/index.html' && !deviceId(req.headers.cookie)) headers['set-cookie'] = deviceCookie(req.headers['x-forwarded-proto'] === 'https');
+    if (!headers['set-cookie'] && String(req.headers['if-none-match'] || '').split(/\s*,\s*/).includes(etag)) return send(req, res, 304, { 'cache-control': 'no-cache', etag }, '');
     send(req, res, 200, headers, data);
   } catch {
     send(req, res, 404, { 'content-type': 'text/plain' }, 'Not found');

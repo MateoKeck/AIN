@@ -3,7 +3,7 @@
 //
 // The understanding is done on the device with plain word rules (interests.js), so it is instant,
 // free, works offline and nothing the reader types leaves their device until they build the edition.
-import { $, h } from './dom.js';
+import { $, h, holdBehind } from './dom.js';
 import { prefs } from './store.js';
 import { understand } from './interests.js';
 
@@ -41,9 +41,10 @@ export function bindDescribe({ input, chipsEl, noteEl, available, initial = {}, 
     const left = (understood.excluded || []).filter((id) => !on.has(id)).map((id) => available.find((t) => t.id === id)?.label).filter(Boolean);
     if (left.length) bits.push(h('p', { class: 'muted' }, `Left out, as you asked: ${left.join(', ')}. The day’s biggest stories still appear on the front page.`));
     noteEl.replaceChildren(...bits);
-    onChange({ topics: [...on], interests: understood.interests });
+    onChange({ topics: [...on], interests: understood.interests, typed });
   }
 
+  let typed = false; // true once the reader has edited the description in this sitting
   function read() {
     const text = input.value.trim();
     if (text) {
@@ -55,9 +56,12 @@ export function bindDescribe({ input, chipsEl, noteEl, available, initial = {}, 
     }
     paint();
   }
-  input.addEventListener('input', read);
-  if (input.value.trim()) read(); else paint();
-  return { topics: selected, interests: () => understood.interests, text: () => input.value.trim() };
+  // One handler per box, however many times it is bound (Preferences is opened again and again).
+  input.oninput = () => { typed = true; read(); };
+  // Saved choices win over re-reading a saved description: sections picked by hand must survive
+  // simply opening Preferences. The description is only re-read while it is being edited.
+  if (input.value.trim() && !(initial.topics || []).length) read(); else paint();
+  return { topics: selected, interests: () => understood.interests, text: () => input.value.trim(), unbind: () => { input.oninput = null; } };
 }
 
 const LENGTHS = [
@@ -99,6 +103,7 @@ export function runWelcome({ topics, brand }) {
 
   root.hidden = false;
   document.body.classList.add('welcoming');
+  holdBehind(true, ['#miniPlayer', '#reader']);
   show(0);
 
   return new Promise((resolve) => {
@@ -107,6 +112,7 @@ export function runWelcome({ topics, brand }) {
       prefs.set({ topics: describe.topics(), interests: describe.interests(), described: describe.text(), length: l.id, count: l.count, onboarded: true });
       root.hidden = true;
       document.body.classList.remove('welcoming');
+      holdBehind(false, ['#miniPlayer', '#reader']);
       resolve();
     }, { once: true });
   });

@@ -70,6 +70,40 @@ test('every file the app shell needs is served', async () => {
   }
 });
 
+test('text is compressed when the browser asks, and an unchanged file is not sent twice', async () => {
+  const { gunzipSync, brotliDecompressSync } = await import('node:zlib');
+  const raw = (path, headers) => new Promise((resolve, reject) => {
+    // node:http, because fetch() decompresses silently and hides what was actually sent.
+    import('node:http').then(({ default: http }) => http.get(base + path, { headers: { cookie, ...headers } }, (res) => {
+      const chunks = [];
+      res.on('data', (c) => chunks.push(c));
+      res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks) }));
+    }).on('error', reject));
+  });
+  const plain = await raw('/styles.css', {});
+  assert.equal(plain.headers['content-encoding'], undefined);
+  assert.equal(plain.headers.vary, 'accept-encoding');
+
+  const gz = await raw('/styles.css', { 'accept-encoding': 'gzip' });
+  assert.equal(gz.headers['content-encoding'], 'gzip');
+  assert.ok(gz.body.length < plain.body.length / 2, 'the stylesheet shrinks by more than half');
+  assert.ok(gunzipSync(gz.body).equals(plain.body));
+
+  const br = await raw('/api/edition', { 'accept-encoding': 'gzip, deflate, br' });
+  assert.equal(br.headers['content-encoding'], 'br');
+  assert.ok(JSON.parse(brotliDecompressSync(br.body).toString()).front.length > 0);
+
+  // Small bodies and already-compressed media are left alone.
+  assert.equal((await raw('/api/topics', { 'accept-encoding': 'gzip' })).headers['content-encoding'], undefined);
+
+  // Revalidation: same tag back means "not modified" and no body.
+  assert.match(plain.headers.etag, /^"[\w-]{20}"$/);
+  const again = await raw('/styles.css', { 'if-none-match': plain.headers.etag });
+  assert.equal(again.status, 304);
+  assert.equal(again.body.length, 0);
+  assert.equal((await raw('/styles.css', { 'if-none-match': '"something-else"' })).status, 200);
+});
+
 test('one edition, four formats: Read, Listen/Watch and Scroll agree on the stories', async () => {
   const q = 'topics=world,business,health,science,tech&interests=telescope';
   const edition = await (await get('/api/edition?' + q)).json();

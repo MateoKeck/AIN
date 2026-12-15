@@ -163,3 +163,14 @@ export function iconButton(name, label, { cls = 'icon-btn', text = false, onclic
   const b = h('button', { type: 'button', class: cls, 'aria-label': label, title: label, onclick }, icon(name), text ? h('span', {}, label) : null);
   return b;
 }
+
+/**
+ * While a full-screen layer (the reader, the welcome) is open, what lies behind it is out of
+ * reach of the keyboard and of screen readers, the same as it is out of sight.
+ */
+export function holdBehind(on, extra = []) {
+  for (const sel of ['.appbar', '.tabs', '#banner', '#main', ...extra]) {
+    const el = document.querySelector(sel);
+    if (el) el.inert = on;
+  }
+}

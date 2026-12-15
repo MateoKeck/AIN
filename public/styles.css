@@ -362,25 +362,31 @@ dialog menu { display: flex; justify-content: flex-end; align-items: center; gap
 }
 
 /* ---- Scroll ---- */
-#view-scroll { --sc-top: 38px; }
+#view-scroll { --sc-top: 38px; --sc-banner: 0px; }
+/* An out-of-date notice takes one fixed line here, so a card still fills exactly what is left. */
+body.stale #view-scroll { --sc-banner: 32px; }
+body.stale[data-tab='scroll'] .banner { height: 32px; padding-block: 0; line-height: 32px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .scroll-top { display: flex; align-items: center; gap: 12px; height: var(--sc-top); padding: 0 var(--gutter); font: 600 12px var(--sans); color: var(--muted); font-variant-numeric: tabular-nums; }
 .scroll-top .sc-bar { flex: 1; }
 .sc-count { color: var(--ink); }
-.scroller { height: calc(100dvh - var(--bar) - var(--sc-top) - var(--tabs) - var(--mini) - env(safe-area-inset-top) - env(safe-area-inset-bottom)); overflow-y: auto; scroll-snap-type: y mandatory; overscroll-behavior: contain; scrollbar-width: none; }
+.scroller { height: calc(100dvh - var(--bar) - var(--sc-banner) - var(--sc-top) - var(--tabs) - var(--mini) - env(safe-area-inset-top) - env(safe-area-inset-bottom)); overflow-y: auto; scroll-snap-type: y mandatory; overscroll-behavior: contain; scrollbar-width: none; }
 .scroller::-webkit-scrollbar { display: none; }
 .card { height: 100%; scroll-snap-align: start; scroll-snap-stop: always; padding: 6px 12px 10px; display: flex; }
-.card-inner { flex: 1; min-height: 0; max-width: 560px; margin: 0 auto; width: 100%; display: flex; flex-direction: column; gap: 12px; padding: 20px; background: var(--surface); border-radius: 22px; overflow: hidden; }
+.card-inner { flex: 1; min-height: 0; max-width: 560px; margin: 0 auto; width: 100%; display: flex; flex-direction: column; gap: 12px; padding: 20px; background: var(--surface); border-radius: 22px; overflow: hidden auto; scrollbar-width: none; }
+.card-inner::-webkit-scrollbar { display: none; }
+.card-top, .card-hed, .card-foot { flex: none; }
 .card-top { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; }
 .card-top .kicker { margin: 0; }
 .card-pos { font: 600 12px var(--sans); color: var(--muted); font-variant-numeric: tabular-nums; flex: none; }
-.card-hed { font: 700 clamp(25px, 6.6vw, 34px)/1.12 var(--serif); letter-spacing: -.02em; margin: 0; }
+.card-hed { font: 700 clamp(25px, 6.6vw, 34px)/1.12 var(--serif); letter-spacing: -.02em; margin: 0; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 5; line-clamp: 5; overflow: hidden; }
 .card-hed.small { font-size: clamp(20px, 5.2vw, 25px); line-height: 1.18; }
 /* The text takes whatever room is left on the card; scroll.js trims it to whole lines. */
 .card-dek { flex: 1 1 0; min-height: 1.5em; margin: 0; font-size: 16.5px; line-height: 1.5; color: var(--body); display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 7; line-clamp: 7; overflow: hidden; }
 .takeaways { flex: 1 1 0; min-height: 1.5em; margin: 0; padding-left: 20px; font-size: 16.5px; line-height: 1.45; color: var(--body); overflow: hidden; }
 .takeaways li + li { margin-top: 10px; }
+.takeaways li > span { display: -webkit-box; -webkit-box-orient: vertical; overflow: hidden; }
 .card.cover .card-dek, .card.done .card-dek { flex: none; display: block; }
-.card .visual { margin: 0; flex: none; }
+.card .visual { margin: 0; flex: 0 1 auto; min-height: 0; overflow: hidden; }
 .card .spark-svg { height: 46px; }
 .card .visual.photo img { aspect-ratio: 4 / 3; border-radius: 12px; max-height: 30dvh; }
 .card .map-svg { max-height: 30dvh; }
@@ -411,6 +417,20 @@ dialog menu { display: flex; justify-content: flex-end; align-items: center; gap
 .done-stats { display: grid; grid-template-columns: repeat(4, auto); gap: 6px 22px; }
 .stat { display: grid; } .stat strong { font: 700 26px var(--serif); } .stat span { font: 600 11px var(--sans); color: var(--muted); }
 .done-bye { margin: 0; font: italic 16px var(--serif); color: var(--muted); }
+
+/* Short screens (a small phone with the browser's bars showing): everything tightens so the actions stay on the card. */
+@media (max-height: 640px) {
+  .card { padding: 4px 10px 8px; }
+  .card-inner { padding: 14px 16px; gap: 8px; }
+  .card-hed { font-size: clamp(21px, 5.6vw, 26px); -webkit-line-clamp: 4; line-clamp: 4; }
+  .card-hed.small { font-size: clamp(18px, 4.8vw, 21px); }
+  .card-dek { font-size: 15px; line-height: 1.42; }
+  .card .visual.photo img, .card .map-svg { max-height: 22dvh; }
+  .card-foot { padding-top: 8px; }
+  .cover-hed { font-size: clamp(30px, 8vw, 40px); }
+  .done-mark { width: 48px; height: 48px; font-size: 22px; }
+  .done-stats { gap: 4px 16px; } .stat strong { font-size: 21px; }
+}
 
 /* ---- Sign-in page ---- */
 .login-page { display: grid; min-height: 100dvh; place-items: center; padding: 0; }

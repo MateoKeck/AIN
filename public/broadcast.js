@@ -55,6 +55,8 @@ function fitText(c, text, maxWidth) {
   return s.replace(/\s+$/, '') + '…';
 }
 
+const STILL = typeof matchMedia === 'function' ? matchMedia('(prefers-reduced-motion: reduce)') : null;
+
 export class Broadcast {
   /** @param {HTMLCanvasElement} canvas */
   /**
@@ -106,6 +108,8 @@ export class Broadcast {
   draw(now = performance.now() / 1000, frame = {}) {
     const c = this.c, { W, H } = this;
     const s = this.scene;
+    // Reduced motion: every scene is drawn settled. Captions and progress still follow the narration.
+    if (STILL?.matches) now = this.sceneAt + 30;
     const t = Math.max(0, now - this.sceneAt);
     const dt = Math.min(0.1, Math.max(0, now - this.lastNow));
     this.lastNow = now;

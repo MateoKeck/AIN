@@ -7,9 +7,12 @@ import { Voice } from './player.js';
 import { Broadcast, sceneFor } from './broadcast.js';
 import { visualEl } from './visuals.js';
 
+const REDUCED = matchMedia('(prefers-reduced-motion: reduce)');
+
 export function createScroll(root, ctx) {
   let d = null;          // today's pinned feed + progress (persisted)
-  let builtFor = null;   // which pinned feed the DOM currently shows
+  let builtFor = '';     // identity of the pinned feed the DOM currently shows
+  let loading = null;    // the request for today's feed, while one is out
   let pages = [];        // [cover, ...cards, done]
   let active = -1;
   let dwell = null;
@@ -26,6 +29,14 @@ export function createScroll(root, ctx) {
       const items = [...el.children];
       items.forEach((li) => { li.hidden = false; });
       items.forEach((li, i) => { if (i > 0 && li.offsetTop - el.offsetTop + li.offsetHeight > el.clientHeight + 1) li.hidden = true; });
+      // The first point always shows; when even that is too long it ends on a whole line with an ellipsis.
+      const first = items[0]?.firstElementChild;
+      if (first) {
+        const lh = parseFloat(getComputedStyle(el).lineHeight) || 24;
+        const lines = String(Math.max(1, Math.floor((el.clientHeight + 1) / lh)));
+        first.style.webkitLineClamp = lines;
+        first.style.lineClamp = lines;
+      }
       return;
     }
     const lh = parseFloat(getComputedStyle(el).lineHeight) || 24;
@@ -41,23 +52,43 @@ export function createScroll(root, ctx) {
       if (clipUi) { clipUi.card.classList.remove('playing'); clipUi.fraction = 1; setIcon(clipUi.playBtn, 'play', 'Play again'); drawClip(clipUi); }
       clipUi = null; // the clip ends here; nothing else starts
     },
+    onInterrupted: () => stopClip(), // the episode took the device voice back
   });
 
   const feedKey = (p) => prefs.query(p, { count: p.count, visual: p.visual });
   const label = (story) => (story.status === 'data' ? 'By the numbers' : ctx.labels[story.topics?.[0]] || 'News');
 
+  // What is on screen was built for this day, these preferences and this feed.
+  const identity = (x) => (x ? `${x.date}|${x.key}|${x.feed?.generatedAt || 0}|${x.feed?.cards?.length || 0}` : '');
+
   async function show() {
     const p = prefs.get();
     const key = feedKey(p);
-    d = daily.get(key);
+    const found = daily.get(key);
+    const pinned = found?.feed?.cards?.length ? found : null; // an empty feed is never kept
+    // Keep working with the object already on screen (it holds the live progress) while it is still today's.
+    if (!(d && identity(d) === identity(pinned))) d = pinned;
     if (!d) {
+      if (loading) return loading; // one request, however many times the tab is opened meanwhile
       root.replaceChildren(h('p', { class: 'loading' }, 'Preparing today’s Scroll…'));
-      // Stories already covered elsewhere are left out when the day's feed is first built; the pin keeps it stable after that.
-      try { d = daily.pin(key, await api('/api/feed?' + key + '&skip=' + ctx.skipIds())); }
-      catch { root.replaceChildren(h('div', { class: 'empty' }, h('p', {}, 'Could not load your Scroll. Check your connection and try again.'), h('button', { type: 'button', class: 'primary', onclick: show }, 'Try again'))); return; }
-      if (ctx.tab() !== 'scroll') return;
+      const skip = ctx.skipIds();
+      loading = (async () => {
+        // Stories already covered elsewhere are left out when the day's feed is first built; the pin keeps it stable after that.
+        let feed;
+        try { feed = await api('/api/feed?' + key + '&skip=' + skip); }
+        catch { root.replaceChildren(h('div', { class: 'empty' }, h('p', {}, 'Could not load your Scroll. Check your connection and try again.'), h('button', { type: 'button', class: 'primary', onclick: show }, 'Try again'))); return; }
+        if (!feed.cards?.length) {
+          // Nothing to show is not worth remembering: an empty feed pinned now would hide the stories that arrive later today.
+          builtFor = '';
+          root.replaceChildren(h('div', { class: 'empty' }, h('p', {}, ctx.notice() || (skip ? 'You’ve already covered today’s stories in your other formats.' : 'No stories in today’s edition yet.')), h('button', { type: 'button', class: 'primary', onclick: show }, 'Check again')));
+          return;
+        }
+        d = daily.pin(key, feed);
+        if (ctx.tab() === 'scroll') show();
+      })().finally(() => { loading = null; });
+      return loading;
     }
-    if (builtFor !== d) build();
+    if (builtFor !== identity(d)) build();
     clearInterval(clockTimer);
     clockTimer = setInterval(() => {
       if (ctx.tab() !== 'scroll' || document.hidden || !d || d.done) return;
@@ -75,7 +106,7 @@ export function createScroll(root, ctx) {
     if (d) daily.update(d, {});
   }
 
-  function reset() { builtFor = null; d = null; active = -1; }
+  function reset() { builtFor = ''; d = null; active = -1; }
 
   // ---- cards ----------------------------------------------------------------
   function foot(story, { compact = false } = {}) {
@@ -96,7 +127,7 @@ export function createScroll(root, ctx) {
     return h('section', { class: 'card written' }, h('div', { class: 'card-inner' },
       cardTop(story, n, total),
       h('h2', { class: 'card-hed' }, story.headline),
-      points.length >= 2 ? h('ul', { class: 'takeaways' }, points.slice(0, 3).map((t) => h('li', {}, t))) : story.summary ? h('p', { class: 'card-dek' }, story.summary) : null,
+      points.length >= 2 ? h('ul', { class: 'takeaways' }, points.slice(0, 3).map((t) => h('li', {}, h('span', {}, t)))) : story.summary ? h('p', { class: 'card-dek' }, story.summary) : null,
       warningsOf(story),
       foot(story)));
   }
@@ -214,7 +245,7 @@ export function createScroll(root, ctx) {
 
   // ---- build ------------------------------------------------------------------
   function build() {
-    builtFor = d;
+    builtFor = identity(d);
     active = -1;
     sizer?.disconnect();
     const { feed } = d;
@@ -224,9 +255,10 @@ export function createScroll(root, ctx) {
     const count = h('span', { class: 'sc-count' });
     const fill = h('i');
     const left = h('span', { class: 'sc-left' });
-    top = { count, fill, left };
+    const bar = h('div', { class: 'sc-bar', role: 'progressbar', 'aria-label': 'Progress through today’s stories', 'aria-valuemin': '0', 'aria-valuemax': String(total), 'aria-valuenow': '0' }, fill);
+    top = { count, fill, left, bar };
     const scroller = h('div', { class: 'scroller', tabindex: '0', 'aria-label': 'Today’s stories' });
-    const go = (i) => pages[Math.max(0, Math.min(pages.length - 1, i))]?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    const go = (i) => pages[Math.max(0, Math.min(pages.length - 1, i))]?.scrollIntoView({ behavior: REDUCED.matches ? 'auto' : 'smooth', block: 'start' });
 
     const mix = feed.cards.reduce((m, c) => ({ ...m, [c.format]: (m[c.format] || 0) + 1 }), {});
     const visuals = (mix.chart || 0) + (mix.map || 0) + (mix.photo || 0);
@@ -274,7 +306,7 @@ export function createScroll(root, ctx) {
       if (['ArrowDown', 'PageDown', ' '].includes(e.key) && e.target === scroller) { e.preventDefault(); go(active + 1); }
       if (['ArrowUp', 'PageUp'].includes(e.key) && e.target === scroller) { e.preventDefault(); go(active - 1); }
     });
-    root.replaceChildren(h('div', { class: 'scroll-top' }, count, h('div', { class: 'sc-bar', role: 'progressbar', 'aria-label': 'Progress through today’s stories' }, fill), left), scroller);
+    root.replaceChildren(h('div', { class: 'scroll-top' }, count, bar, left), scroller);
 
     if ('IntersectionObserver' in window) {
       const io = new IntersectionObserver((entries) => { for (const e of entries) if (e.isIntersecting) setActive(Number(e.target.dataset.page)); }, { root: scroller, threshold: 0.6 });
@@ -309,6 +341,8 @@ export function createScroll(root, ctx) {
     top.count.textContent = i === 0 ? `${total} ${total === 1 ? 'story' : 'stories'}` : i > total ? 'Done' : `${i} of ${total}`;
     top.left.textContent = i > total ? '' : `${minutes(remaining)} left`;
     top.fill.style.width = Math.min(100, (Math.max(0, i) / (total + 1)) * 100) + '%';
+    top.bar.setAttribute('aria-valuenow', String(Math.min(total, Math.max(0, i))));
+    top.bar.setAttribute('aria-valuetext', top.count.textContent);
     if (cardIndex >= 0 && cardIndex < total) {
       const c = feed.cards[cardIndex];
       dwell = setTimeout(() => {

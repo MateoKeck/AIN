@@ -12,7 +12,7 @@ import { runWelcome, bindDescribe } from './welcome.js';
 
 const TABS = ['read', 'listen', 'watch', 'scroll'];
 const FALLBACK_BRAND = { name: 'AINA', edition: 'AINA Daily', tagline: 'Your news. Your way.', promise: 'Stay informed, not addicted.', pitch: 'One personalized daily edition. Four ways to stay informed.', formats: [['Read', 'when you have time.'], ['Listen', 'when you’re on the move.'], ['Watch', 'when you want a broadcast.'], ['Scroll', 'when you have a few minutes.']] };
-const state = { tab: 'read', config: { brand: FALLBACK_BRAND, topics: [], voice: { mode: 'device', label: 'your device’s voice' }, writer: 'extractive', signOut: false }, edition: null, stories: new Map(), rundown: null, rundownPromise: null };
+const state = { tab: 'read', config: { brand: FALLBACK_BRAND, topics: [], voice: { mode: 'device', label: 'your device’s voice' }, writer: 'extractive', signOut: false }, edition: null, stories: new Map(), rundown: null, rundownPromise: null, rundownGen: 0, keep: new Set() };
 const labels = { foryou: 'For You' };
 const player = new Player();
 
@@ -34,7 +34,8 @@ const scroll = createScroll($('view-scroll'), ctx);
 /** Stories this reader already covered (any format), if they asked us to leave those out. */
 function skipIds() {
   if (!prefs.get().skipSeen) return '';
-  return seen.ids().filter((id) => /^c[a-z0-9]{1,12}$/.test(id)).slice(-80).join(',');
+  // A story the reader has just asked to hear or watch is never left out for having been seen.
+  return seen.ids().filter((id) => /^c[a-z0-9]{1,12}$/.test(id) && !state.keep.has(id)).slice(-80).join(',');
 }
 
 // ---- small UI pieces ----------------------------------------------------------
@@ -87,12 +88,15 @@ function paintSavedCount() {
 // ---- tabs -------------------------------------------------------------------
 function switchTab(tab, { push = true } = {}) {
   if (!TABS.includes(tab)) tab = 'read';
-  reader.close();
+  // Leaving the reader for another tab: its history entry becomes the tab's entry (replaced below).
+  // Stepping back instead would land on the previous tab and switch away again.
+  const wasReading = reader.isOpen();
+  reader.close({ pop: false });
   state.tab = tab;
   document.body.dataset.tab = tab;
   for (const t of TABS) $('view-' + t).hidden = t !== tab;
   document.querySelectorAll('.tabs a').forEach((a) => { if (a.dataset.tab === tab) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); });
-  if (push && location.hash !== '#' + tab) history.replaceState(null, '', '#' + tab);
+  if ((push && location.hash !== '#' + tab) || (wasReading && history.state?.reader)) history.replaceState(null, '', '#' + tab);
   if (tab === 'listen' || tab === 'watch') ensureRundown();
   if (tab === 'scroll') scroll.show(); else scroll.hide();
   if (tab === 'watch') watch.show(); else watch.hide();
@@ -101,21 +105,33 @@ function switchTab(tab, { push = true } = {}) {
 }
 
 // ---- data -------------------------------------------------------------------
-async function loadEdition() {
-  $('app').replaceChildren(h('p', { class: 'loading' }, 'Preparing your edition…'));
+/** Fetch the edition and draw the newspaper. Throws if it cannot be loaded. */
+async function fetchEdition() {
+  const edition = await api('/api/edition?' + prefs.query());
+  state.edition = edition;
+  state.stories = new Map([...edition.front, ...(edition.developing || []), ...(edition.data || []), ...edition.sections.flatMap((s) => s.stories)].map((s) => [s.id, s]));
+  const built = edition.generatedAt || Date.now();
+  $('dateline').textContent = new Date(built).toLocaleDateString(undefined, { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' });
+  $('updated').textContent = `Updated ${ago(built)}`;
+  $('banner').hidden = !edition.stale;
+  document.body.classList.toggle('stale', !!edition.stale);
+  if (edition.stale) $('banner').textContent = `News sources are unreachable. Showing the last edition, built ${ago(built)}.`;
+  renderRead(edition, ctx);
+}
+
+function dropRundown() {
+  state.rundownGen++; // a request still in flight belongs to the old edition and is ignored when it lands
   state.rundown = null;
   state.rundownPromise = null;
   player.load({ segments: [] });
+}
+
+async function loadEdition() {
+  $('app').replaceChildren(h('p', { class: 'loading' }, 'Preparing your edition…'));
+  dropRundown();
+  state.keep.clear();
   try {
-    const edition = await api('/api/edition?' + prefs.query());
-    state.edition = edition;
-    state.stories = new Map([...edition.front, ...(edition.developing || []), ...(edition.data || []), ...edition.sections.flatMap((s) => s.stories)].map((s) => [s.id, s]));
-    const built = edition.generatedAt || Date.now();
-    $('dateline').textContent = new Date(built).toLocaleDateString(undefined, { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' });
-    $('updated').textContent = `Updated ${ago(built)}`;
-    $('banner').hidden = !edition.stale;
-    if (edition.stale) $('banner').textContent = `News sources are unreachable. Showing the last edition, built ${ago(built)}.`;
-    renderRead(edition, ctx);
+    await fetchEdition();
   } catch (e) {
     if (e.message !== 'sign in required') {
       $('app').replaceChildren(h('div', { class: 'empty' }, h('p', {}, 'Could not load your edition. Check your connection and try again.'), h('button', { type: 'button', class: 'primary', onclick: loadEdition }, 'Try again')));
@@ -134,7 +150,15 @@ function ensureRundown() {
     let tz = '';
     try { tz = Intl.DateTimeFormat().resolvedOptions().timeZone || ''; } catch { /* default */ }
     const query = prefs.query(undefined, { tz, length: prefs.get().length, skip: skipIds() });
-    state.rundownPromise = api('/api/rundown?' + query).then((r) => {
+    const gen = state.rundownGen;
+    state.rundownPromise = api('/api/rundown?' + query).then(async (r) => {
+      if (gen !== state.rundownGen) return state.rundownPromise; // superseded while loading
+      // The newsroom may have moved on since this page loaded its edition: catch up first, so every
+      // segment has its story (headline, sources, "Read full story").
+      if (r.editionId && r.editionId !== state.edition?.id) {
+        try { await fetchEdition(); } catch { /* keep what we have */ }
+        if (gen !== state.rundownGen) return state.rundownPromise;
+      }
       r.query = query; // the same request builds the downloadable episode
       state.rundown = r;
       player.load(r);
@@ -144,6 +168,7 @@ function ensureRundown() {
       if (state.tab === 'watch') watch.show();
       return r;
     }).catch(() => {
+      if (gen !== state.rundownGen) return state.rundownPromise;
       state.rundownPromise = null;
       const failed = () => h('div', { class: 'empty' }, h('p', {}, 'Could not prepare the narration. Check your connection and try again.'), h('button', { type: 'button', class: 'primary', onclick: ensureRundown }, 'Try again'));
       $('view-listen').replaceChildren(failed());
@@ -162,8 +187,16 @@ async function openStory(id, format, story) {
     toast('That story is no longer in today’s edition.');
     return;
   }
-  const r = await ensureRundown();
+  let r = await ensureRundown();
   if (r && player.seekStory(id, { play: true })) return switchTab(format);
+  // Left out only because it was already seen? The reader is asking for it now: build the
+  // episode again with this story kept in.
+  if (r && state.stories.has(id) && prefs.get().skipSeen && seen.formats(id).length && !state.keep.has(id)) {
+    state.keep.add(id);
+    dropRundown();
+    r = await ensureRundown();
+    if (r && player.seekStory(id, { play: true })) return switchTab(format);
+  }
   toast('That story is not in today’s episode. Here it is to read.');
   openStory(id, 'read', story);
 }
@@ -177,10 +210,12 @@ function openPrefs() {
   $('interests').value = (p.interests || []).join(', ');
   const describe = bindDescribe({
     input: $('prefsDescribe'), chipsEl: $('topicChips'), noteEl: $('prefsUnderstood'), available: state.config.topics,
-    initial: { topics: (p.topics || []).filter((t) => known.has(t)), interests: [] },
-    onChange: ({ topics, interests }) => {
+    initial: { topics: (p.topics || []).filter((t) => known.has(t)), interests: p.interests || [] },
+    onChange: ({ topics, interests, typed }) => {
       save.disabled = topics.length === 0;
-      if ($('prefsDescribe').value.trim() && interests.length) $('interests').value = interests.join(', ');
+      // Only re-derive the list while the reader is rewriting their description; opening the sheet
+      // must not replace what they typed here by hand.
+      if (typed && $('prefsDescribe').value.trim() && interests.length) $('interests').value = interests.join(', ');
     },
   });
   $('general').value = p.general;
@@ -195,6 +230,7 @@ function openPrefs() {
   return new Promise((resolve) => {
     dlg.returnValue = ''; // otherwise Escape after an earlier save would count as "save"
     dlg.addEventListener('close', () => {
+      describe.unbind();
       if (dlg.returnValue !== 'save') return resolve(false);
       prefs.set({
         topics: describe.topics(), described: describe.text(),
@@ -273,6 +309,14 @@ async function main() {
   $('miniToggle').addEventListener('click', () => player.toggle());
   $('miniOpen').addEventListener('click', () => switchTab('listen'));
   $('miniClose').addEventListener('click', () => player.stop());
+  // Close buttons are plain buttons, so Enter in a field can never trigger "cancel".
+  document.querySelectorAll('dialog [data-close]').forEach((b) => b.addEventListener('click', () => b.closest('dialog').close(b.dataset.close)));
+  $('signOut')?.addEventListener('click', async (e) => {
+    // Signing out also removes the edition kept for offline reading on this device.
+    e.preventDefault();
+    try { for (const k of await caches.keys()) if (k.startsWith('data-')) await caches.delete(k); } catch { /* no cache storage */ }
+    location.href = '/logout';
+  });
   $('savedBtn').addEventListener('click', openSaved);
   $('aboutBtn').addEventListener('click', openAbout);
   $('count').addEventListener('input', () => { $('countOut').textContent = $('count').value; });
@@ -287,7 +331,7 @@ async function main() {
   const p = prefs.get();
   const known = new Set(state.config.topics.map((t) => t.id));
   if (state.config.topics.length && (!p.onboarded || !(p.topics || []).some((t) => known.has(t)))) await runWelcome({ topics: state.config.topics, brand: state.config.brand });
-  else if ((p.topics || []).some((t) => !known.has(t))) prefs.set({ topics: p.topics.filter((t) => known.has(t)) }); // a topic lost its sources
+  else if (known.size && (p.topics || []).some((t) => !known.has(t))) prefs.set({ topics: p.topics.filter((t) => known.has(t)) }); // a topic lost its sources
 
   const initial = location.hash.slice(1);
   await loadEdition();

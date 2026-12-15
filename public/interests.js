@@ -4,7 +4,7 @@
 // Words that point at a section. Deliberately broad: a wrong extra section costs little, and the
 // reader sees (and can change) the result straight away.
 const TOPIC_WORDS = {
-  world: /\b(world|international|global|foreign|abroad|europe\w*|asia\w*|africa\w*|middle east|latin america|european union|the eu|ukrain\w*|russia\w*|china|chinese|india\w*|geopolitic\w*|diplomac\w*|wars?|conflicts?|migration|refugees?|united nations)\b/i,
+  world: /\b(world|international|global|foreign|abroad|europe\w*|asia\w*|africa\w*|middle east|latin america|european union|eu|ukrain\w*|russia\w*|china|chinese|india\w*|geopolitic\w*|diplomac\w*|wars?|conflicts?|migration|refugees?|united nations)\b/i,
   us: /\b(u\.s\.a?\.?|usa|united states|america|american|washington|supreme court|immigration|justice department|national news)(?![a-z])/i,
   politics: /\b(politic\w*|elections?|government\w*|polic(?:y|ies)|congress|parliament|laws?|legislation|regulat\w*|rules|democra\w*|vot(?:e|es|ing)|white house|sanctions?|courts?)\b/i,
   business: /\b(business\w*|econom\w*|markets?|stocks?|financ\w*|interest rates?|inflation|banks?|banking|invest\w*|trade|jobs|employment|startups?|compan(?:y|ies)|money|federal reserve|the fed|treasur\w*|currenc\w*|oil prices?)\b/i,
@@ -44,11 +44,14 @@ export function understand(text, available) {
   // Sentences, then comma-separated segments. A segment that opens with a negative ("no sports or
   // celebrities") is negative throughout, until a new "I ..." clause starts.
   // "everything except politics" and "science but not sport" read as "..., not politics".
-  const plain = String(text || '').replace(/\s+(?:except(?: for)?|excluding|apart from|other than|but not|without)\s+/gi, ', not ');
+  const plain = String(text || '')
+    .replace(/\b(?:[A-Za-z]\.){2,}/g, (m) => m.replace(/\./g, '').toUpperCase() + ' ') // "U.S." and "A.I." are not sentence ends
+    .replace(/\b(?:anything|everything|all)\s+but\s+/gi, 'everything, not ')
+    .replace(/\s+(?:except(?: for)?|excluding|apart from|other than|but not|without)\s+/gi, ', not ');
   for (const segment of plain.split(/[,;\n.!?]+|\s+but\s+(?=(?:never|i)\b)/i)) {
     let negative = false;
     for (let part of segment.split(/\s+(?:and|&|plus|as well as|or)\s+/i)) {
-      part = part.trim().replace(/^["“'‘(]+|["”'’)]+$/g, '');
+      part = part.replace(/\s+/g, ' ').trim().replace(/^["“'‘(]+|["”'’)]+$/g, '');
       if (!part) continue;
       if (NEGATIVE.test(part)) negative = true;
       else if (/^i\b/i.test(part)) negative = false;
