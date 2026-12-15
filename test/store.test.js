@@ -57,6 +57,21 @@ test('overlapping requests: a failed reload brings back the edition that was on 
   assert.equal(order.claim(order.start({ cleared: true })), true, 'the next reload is drawn as usual');
 });
 
+test('overlapping requests: a failed reload does not wait for a request that can no longer draw', () => {
+  const order = requestOrder();
+  const slow = order.start({ cleared: true });       // 1: still out
+  assert.equal(order.claim(order.start()), true);    // 2: answers and is drawn
+  const reload = order.start({ cleared: true });     // 3: Preferences saved, the page is cleared
+  assert.equal(order.fail(reload), 'restore', 'request 1 is still out, but its answer would be dropped: the edition goes back now');
+  assert.equal(order.claim(slow), false, 'request 1 answers and is dropped, as before');
+
+  // The same with nothing ever drawn: request 1 can still fill the page, so the failure waits for it.
+  const waiting = requestOrder();
+  const first = waiting.start({ cleared: true });
+  assert.equal(waiting.fail(waiting.start({ cleared: true })), null);
+  assert.equal(waiting.claim(first), true);
+});
+
 test('overlapping requests: a background refresh that fails leaves the edition alone', () => {
   const order = requestOrder();
   assert.equal(order.claim(order.start({ cleared: true })), true);
@@ -70,4 +85,37 @@ test('overlapping requests: a late failure does not replace a newer answer', () 
   assert.equal(order.claim(newer), true);
   assert.equal(order.fail(older), null, 'the earlier request failing afterwards may not put its notice on the page');
   assert.equal(order.claim(order.start()), true, 'and the next request is unaffected');
+});
+
+test('overlapping requests: every ordering of up to four requests leaves the right thing on the page', () => {
+  // Each request either clears the page first (a full load) or not (a background refresh), and
+  // each ends in an answer or a failure, in any order. The page is modelled the way app.js
+  // drives it: a placeholder after clearing, an edition after a claim or a restore, a notice.
+  let checked = 0;
+  const explore = (events) => {
+    checked++;
+    const order = requestOrder();
+    const out = new Set(), answered = new Set();
+    let page = 'untouched', drawn = 0;
+    for (const [kind, a, b] of events) {
+      if (kind === 'start') { out.add(order.start({ cleared: a })); if (a) page = 'placeholder'; }
+      else {
+        out.delete(a);
+        if (b) { answered.add(a); if (order.claim(a)) { drawn = a; page = `edition ${a}`; } }
+        else { const then = order.fail(a); if (then === 'restore') page = `edition ${drawn}`; else if (then === 'notice') page = 'notice'; }
+      }
+      const at = JSON.stringify(events);
+      if (page === 'placeholder') assert.ok([...out].some((m) => m > drawn), `left loading with nothing that can fill the page: ${at}`);
+      if (page === 'notice') assert.equal(answered.size, 0, `a notice although a request was answered: ${at}`);
+      if (page.startsWith('edition')) assert.equal(page, `edition ${Math.max(...answered)}`, `not the latest answer: ${at}`);
+    }
+    const started = events.filter(([kind]) => kind === 'start').length;
+    const open = new Set();
+    let n = 0;
+    for (const [kind, a] of events) { if (kind === 'start') open.add(++n); else open.delete(a); }
+    if (started < 4) for (const cleared of [true, false]) explore([...events, ['start', cleared]]);
+    for (const m of open) for (const ok of [true, false]) explore([...events, ['end', m, ok]]);
+  };
+  explore([]);
+  assert.ok(checked > 40000, `${checked} orderings checked`);
 });
