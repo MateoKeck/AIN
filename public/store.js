@@ -22,6 +22,20 @@ export const prefs = {
   },
 };
 
+// ---- Overlapping requests ---------------------------------------------------
+/**
+ * Keeps answers to overlapping requests in order. `start()` numbers a request as it goes out;
+ * `claim(n)` is asked when request n has an answer (or a failure) to put on the page, and says
+ * yes unless a request that started later has put its own there already. So the latest answer
+ * wins whichever arrives first, and an earlier answer is still used when the later request is
+ * slow or fails: a failed request never leaves the page with nothing.
+ */
+export function requestOrder() {
+  let started = 0;
+  let drawn = 0;
+  return { start: () => ++started, claim: (n) => (n < drawn ? false : ((drawn = n), true)) };
+}
+
 // ---- Story-level consumption across formats ---------------------------------
 const WEEK = 7 * 24 * 3600 * 1000;
 const SEEN_LABELS = { read: 'You read this', watch: 'You watched this', listen: 'You heard this', scroll: 'Seen in Scroll' };

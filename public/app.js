@@ -1,7 +1,7 @@
 // One personalized daily edition, four ways to follow it: Read, Listen, Watch, Scroll.
 // This file loads the edition once and hands the SAME stories to every format.
 import { $, h, api, ago, icon, setIcon, statusOf, extLink } from './dom.js';
-import { prefs, seen, saved } from './store.js';
+import { prefs, seen, saved, requestOrder } from './store.js';
 import { Player } from './player.js';
 import { renderRead } from './read.js';
 import { createReader } from './article.js';
@@ -108,13 +108,14 @@ function switchTab(tab, { push = true } = {}) {
 
 // ---- data -------------------------------------------------------------------
 /** Fetch the edition and draw the newspaper. Throws if it cannot be loaded. */
-let editionSeq = 0;
-async function fetchEdition() {
-  const mine = ++editionSeq;
+const editions = requestOrder();
+async function fetchEdition(mine = editions.start()) {
   const edition = await api('/api/edition?' + prefs.query());
-  // Two requests can be out at once (a narration catching up, a Preferences save). The one that
-  // started last owns the page, whichever answers first; an older answer is dropped.
-  if (mine !== editionSeq) return false;
+  // Two requests can be out at once (a narration catching up, a Preferences save). Whichever
+  // started later owns the page once it has answered; an older answer arriving after that is
+  // dropped. An older answer is still used while the later request is out, or if it fails:
+  // otherwise a failed request would leave the page with no edition at all.
+  if (!editions.claim(mine)) return false;
   state.edition = edition;
   state.stories = new Map([...edition.front, ...(edition.developing || []), ...(edition.data || []), ...edition.sections.flatMap((s) => s.stories)].map((s) => [s.id, s]));
   const built = edition.generatedAt || Date.now();
@@ -138,15 +139,19 @@ async function loadEdition() {
   $('app').replaceChildren(h('p', { class: 'loading' }, 'Preparing your edition…'));
   dropRundown();
   state.keep.clear();
+  const mine = editions.start();
   try {
-    await fetchEdition();
+    await fetchEdition(mine);
   } catch (e) {
-    if (e.message !== 'sign in required') {
+    // A full load that fails says so, unless a request that started later has already drawn the page.
+    if (e.message !== 'sign in required' && editions.claim(mine)) {
       $('app').replaceChildren(h('div', { class: 'empty' }, h('p', {}, 'Could not load your edition. Check your connection and try again.'), h('button', { type: 'button', class: 'primary', onclick: loadEdition }, 'Try again')));
     }
   }
-  listen.render(null);
-  watch.render(null);
+  // Listen or Watch may have been opened while the edition was loading. The narration asked for
+  // then has drawn itself, or will when it arrives: clearing the views here would leave them
+  // empty, since nothing asks for it a second time.
+  if (!state.rundownPromise) { listen.render(null); watch.render(null); }
   if (state.tab === 'listen' || state.tab === 'watch') ensureRundown();
 }
 
