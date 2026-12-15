@@ -1,0 +1,81 @@
+# Running AINA for other people
+
+AINA is one Node process with no dependencies and no database. It keeps three things on disk
+(the story library, cached audio, cost metrics) in `DATA_DIR`. Anything that can run Node 20.12+
+and keep a folder can host it.
+
+Nothing here has been signed up for or paid for. Pick one; each needs an account that is yours to
+create.
+
+## Before you share it
+
+1. Set `ACCESS_CODE`. Without one the app only answers on the computer it runs on. With one, it
+   listens for other devices and asks every visitor for the code.
+2. Serve it over HTTPS. Phones will not install the app or keep the sign-in cookie reliably without it.
+   Every option below gives you HTTPS.
+3. Keep `DATA_DIR` on a disk that survives restarts, or every restart re-voices the day's audio
+   (which costs money once a paid voice is connected).
+4. Set `ADMIN_TOKEN` if you want corrections, publisher removal and the cost report.
+
+## Option A: your own Mac, shared privately (free, good for a first demo)
+
+Run it with an access code:
+
+```bash
+ACCESS_CODE=choose-a-code npm start
+```
+
+Then put a private tunnel in front of it so a phone or an investor's laptop can reach it over HTTPS.
+Tailscale (Funnel or a shared tailnet) and Cloudflare Tunnel both have free tiers. The app stops
+when the Mac sleeps.
+
+Do not rely on the Mac system voice for anything public: it is a development stand-in. Connect a
+production voice first (see [MEDIA.md](MEDIA.md)).
+
+## Option B: a small always-on host (a few dollars a month)
+
+The repository includes a `Dockerfile`. Any host that runs a container with a persistent volume
+works: Fly.io, Render, Railway, or a small VPS.
+
+```bash
+docker build -t aina .
+```
+
+```bash
+docker run -d -p 3000:3000 -v aina-data:/data -e ACCESS_CODE=choose-a-code aina
+```
+
+Set the keys you have (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY` or `ELEVENLABS_API_KEY`, `ADMIN_TOKEN`)
+as secrets on the host, never in the image. Mount the volume at `/data`. The container's health
+check requests `/login`.
+
+The container file was written without Docker available on the build machine, so it has not been
+built locally. The CI workflow builds it and checks that it starts.
+
+One process only: the library is a JSON file with a single writer. Do not scale to more than one
+instance until it moves to a database (see [ARCHITECTURE.md](../ARCHITECTURE.md)).
+
+## Option C: without a container
+
+On any Linux host with Node 20.12 or newer:
+
+```bash
+ACCESS_CODE=choose-a-code DATA_DIR=/var/lib/aina PORT=3000 node src/server.js
+```
+
+Put it behind a reverse proxy that terminates HTTPS (Caddy does this with no configuration beyond
+the domain name) and passes `X-Forwarded-Proto`, which the app uses to mark its cookies secure.
+
+## What it costs to run
+
+- **Hosting**: the smallest instance on any of the hosts above is enough for a private beta.
+- **Writing and voice**: only once keys are set, and only once per story, not per reader.
+  `npm run costs` reports what has actually been used and projects cost per reader; the daily voice
+  cap is `TTS_DAILY_CHAR_LIMIT`.
+- **Content**: nothing. Every enabled source is openly licensed (see [SOURCES.md](SOURCES.md)).
+
+## After deploying
+
+- Open `/api/status` while signed in: every feed should report `ok`.
+- `npm run check-feeds` from the host confirms the feeds are reachable from its network.
+- Install it on a phone from the browser's "Add to Home Screen".

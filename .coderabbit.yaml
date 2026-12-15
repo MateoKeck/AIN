@@ -1,0 +1,40 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+language: en-US
+reviews:
+  profile: assertive
+  request_changes_workflow: false
+  high_level_summary: true
+  poem: false
+  review_status: true
+  auto_review:
+    enabled: true
+    drafts: false
+  path_filters:
+    - "!data/**"
+    - "!docs/SOURCES.md"
+  path_instructions:
+    - path: "src/sources.js"
+      instructions: >-
+        Every source that is enabled must carry a permission record with a licence, a licence URL,
+        an attribution line and the date the terms were read. Full article text needs
+        `fullText: true`; images need an explicit `{credit, license}` object. Flag any source
+        enabled without these, and any mainstream publisher switched on.
+    - path: "src/{verify,policy,editions,feed}.js"
+      instructions: >-
+        Ranking and selection may use importance, verification, recency and the reader's stated
+        topics only. Flag anything that ranks by clicks, watch time or engagement, anything that
+        would let personalization change a story's facts or wording, and anything that makes
+        Scroll unbounded.
+    - path: "src/{edition,script,library,llm}.js"
+      instructions: >-
+        Model output is untrusted. It must be checked against the sources (no numbers that are not
+        in them) and must fall back to source text on any failure. Stories are written once and
+        shared; flag per-reader generation other than the short intro.
+    - path: "src/{images,server,auth,tts}.js"
+      instructions: >-
+        Review as security-sensitive: outbound fetches built from feed data (SSRF), path handling,
+        cookies and session checks, request size limits, and child-process arguments.
+    - path: "public/**"
+      instructions: >-
+        No build step and a strict CSP (no inline scripts or style attributes). Story text comes
+        from external feeds: flag any path where it reaches innerHTML or an unvalidated URL.

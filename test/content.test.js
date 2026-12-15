@@ -14,6 +14,8 @@ import { STORY_ID } from '../src/editions.js';
 import { isPublicUrl, isBlockedAddress, fetchPublic, registerImage, imageId } from '../src/images.js';
 import { parseTreasuryCsv, parseEcbXml, parseQuakes, marketsStory, quakesStory } from '../src/datadesk.js';
 import { wavFile, wavData, forSystemVoice, speechId } from '../src/tts.js';
+import { readFileSync } from 'node:fs';
+import { sourcesDoc } from '../scripts/sources-doc.js';
 
 const src = (id) => SOURCES.find((s) => s.id === id);
 const now = Date.now();
@@ -166,4 +168,10 @@ test('audio helpers: WAV round trip, speakable text, stable ids', () => {
   assert.match(said, /U S yield hit 4\.86 percent, up from 4\.80 percent/);
   assert.equal(speechId('same text'), speechId('same text'));
   assert.notEqual(speechId('same text'), speechId('other text'));
+});
+
+test('the published licence table matches the source registry', () => {
+  const onDisk = readFileSync(new URL('../docs/SOURCES.md', import.meta.url), 'utf8');
+  assert.equal(onDisk, sourcesDoc(), 'run `npm run sources-doc` after changing sources');
+  for (const s of ACTIVE_SOURCES) assert.ok(onDisk.includes(s.name), `${s.name} is listed`);
 });
