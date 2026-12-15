@@ -18,7 +18,7 @@ const TOPIC_WORDS = {
 const FILLER = /^(?:(?:please )?(?:tell|show|give|send) (?:me|us)(?: about| more about)?|i(?:'|’)?m (?:really )?(?:interested in|into|curious about)|i (?:really )?(?:like|love|care about|follow|want(?: to (?:know|hear|read|keep up))?)(?: about| with)?|interested in|anything (?:about|on|to do with)|everything (?:about|on)|(?:the )?(?:latest|news|updates?|stories|stuff)(?: about| on| in| from)?|what(?:'|’)?s (?:happening|going on) (?:in|with)|mostly|mainly|especially|only|just|also|plus|some|new|a bit of|a little|lots of|more|keep up with|all things|things like|the)\s+/i;
 const TRAILING = /\s+(?:news|stuff|things|updates?|stories|too|as well|please|in general|generally|(?:is|are|would be|sounds?) (?:fine|ok|okay|good|great|welcome))$/i;
 // A phrase that is nothing more than the name of a section adds nothing as a "specific interest".
-const GENERIC = /^(?:world|international|global|us|u\.s\.?|usa|america|politics|political|government|business|economy|the economy|economics|finance|markets?|tech|technology|science|health|medicine|climate|environment|energy|sports?|entertainment|culture|news|(?:everything|anything|all)(?: else)?|(?:all )?the rest)$/i;
+const GENERIC = /^(?:world|international|global|us|u\.s\.?|usa|america|politics|political|government|business|economy|the economy|economics|finance|markets?|tech|technology|science|health|medicine|climate|environment|energy|sports?|entertainment|culture|news|(?:everything|anything|all)(?: else)?|(?:all )?(?:the )?rest)$/i;
 
 // A part of the description that says what the reader does NOT want.
 const NEGATIVE = /^(?:but\s+)?(?:not?\b|never\b|except\b|without\b|nothing\b|less\b|skip\b|avoid\b|ignore\b|i (?:do not|don['’]?t|dont|am not|hate|can['’]?t stand)\b|i['’]m not\b|not interested\b|tired of\b|sick of\b)/i;
@@ -60,6 +60,7 @@ export function understand(text, available) {
       for (const id of Object.keys(TOPIC_WORDS)) if (pointsAt(id, part)) (negative ? unwanted : wanted).add(id);
       if (negative) continue;
       if (EVERYTHING.test(part)) everything = true;
+      part = part.replace(/^(?:but|and|or|so|then)\s+/i, ''); // ", but the rest": the joining word is not part of the interest
       for (let i = 0; i < 4 && FILLER.test(part); i++) part = part.replace(FILLER, '');
       part = part.replace(TRAILING, '').trim();
       const words = part.split(/\s+/).filter(Boolean);
