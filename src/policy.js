@@ -82,7 +82,9 @@ export const TARGETS = { freeUserMonthly: 0.2, premiumUserMonthly: 2.0 };
 
 // Housekeeping announcements from official feeds that are not news (media logistics etc.).
 // ...and advice or how-to posts, which are guidance for an audience, not news of an event.
-export const ROUTINE_RELEASE = /\b(media (advisory|accreditation|invited|availability)|invites? media|to (host|hold) (a )?(media|press|news) (briefing|conference|teleconference|call)|coverage (set|schedule)|schedule (of|for) (events|meetings)|meeting (minutes|agenda)|approval of application|we(’|')?re hiring|job opening|vacanc(y|ies)|now is the time to|how to (prepare|apply|register|get|claim|check|stay)|what you need to know|get(ting)? ready for|a guide to|your questions answered|frequently asked questions|faqs?|reminder (to|for|about)|tips (for|on|to))\b/i;
+// "Tips for ..." counts only as the headline's own form ("Winter safety tips for drivers"), not as
+// words inside a news headline ("New law protects tips for hospitality workers").
+export const ROUTINE_RELEASE = /\b(media (advisory|accreditation|invited|availability)|invites? media|to (host|hold) (a )?(media|press|news) (briefing|conference|teleconference|call)|coverage (set|schedule)|schedule (of|for) (events|meetings)|meeting (minutes|agenda)|approval of application|we(’|')?re hiring|job opening|vacanc(y|ies)|now is the time to|how to (prepare|apply|register|get|claim|check|stay)|what you need to know|get(ting)? ready for|a guide to|your questions answered|frequently asked questions|faqs?|reminder (to|for|about))\b|(?:^|[:|–—-]\s*)(?:(?:\d+|top|quick|simple|safety|expert|helpful|practical|essential|seasonal|holiday|winter|summer|travel|more)\s+){0,3}tips (?:for|on|to)\b/i;
 
 // Headlines shaped like features, explainers, interviews or opinion rather than news reports.
 // Deliberately narrow: "Will Smith ...", "Court agrees to review ruling" and "Police interview

@@ -12,9 +12,9 @@ import assert from 'node:assert/strict';
 import { SOURCES } from '../src/sources.js';
 import { toArticle } from '../src/ingest.js';
 import { cluster } from '../src/cluster.js';
-import { assess } from '../src/verify.js';
+import { assess, figuresOf } from '../src/verify.js';
 import { parseFeed, stripHtml, htmlToParagraphs, MAX_TITLE } from '../src/rss.js';
-import { bodyFor, narrationFor, correctStory, restoreStory, isRemoved, removedStories, libraryStats, maintain, resetLibrary, reloadLibraryFromDisk, factsOf } from '../src/library.js';
+import { bodyFor, narrationFor, correctStory, restoreStory, removeStory, extendRemoval, removedUrls, isRemoved, removedStories, libraryStats, maintain, resetLibrary, reloadLibraryFromDisk, factsOf } from '../src/library.js';
 import { setArticles, getState, takeDownStory, recluster, carryForward } from '../src/pipeline.js';
 import { parseProfile, editionFor } from '../src/editions.js';
 import { storiesOf, sourceWords, ungroundedNumbers, sourceExcerpts } from '../src/edition.js';
@@ -24,7 +24,7 @@ import { parseQuakes, setDataStories, dataState, dropDataGroup, refreshData, DAT
 import { attributionLine } from '../src/script.js';
 import { keyNumbers } from '../src/media.js';
 import { resetMeter } from '../src/meter.js';
-import { LIBRARY, ANALYSIS_TITLE } from '../src/policy.js';
+import { LIBRARY, ANALYSIS_TITLE, ROUTINE_RELEASE } from '../src/policy.js';
 import { topicsFromCategories } from '../src/topics.js';
 import { onMap, project, MAP_BOUNDS } from '../public/worldmap.js';
 import { sampleArticles } from './fixtures/stories.js';
@@ -432,4 +432,82 @@ test('under the test runner the data folder is a throwaway one, even with DATA_D
   delete env.NODE_TEST_CONTEXT;
   const live = execFileSync(process.execPath, ['--input-type=module', '-e', probe], { env, encoding: 'utf8' }).trim();
   assert.equal(live, real, 'outside tests the configured folder is used');
+});
+
+test('reports that join a removed story are added to every removal they touch, even a full one', () => {
+  resetLibrary();
+  removeStory('one', { urls: ['https://a.example/1'] });
+  removeStory('two', { urls: ['https://b.example/1'] });
+  assert.equal(extendRemoval(['https://a.example/1', 'https://b.example/1', 'https://c.example/1']), true);
+  restoreStory('one');
+  assert.ok(removedUrls().has('https://c.example/1'), 'the second removal still covers the report that joined');
+  assert.equal(extendRemoval(['https://b.example/1', 'https://c.example/1']), false, 'nothing new: nothing written');
+
+  const full = Array.from({ length: 200 }, (_, i) => `https://full.example/${i}`);
+  removeStory('full', { urls: full });
+  assert.equal(extendRemoval([full[199], 'https://full.example/new']), true, 'a removal at its cap still records a new report');
+  assert.ok(removedUrls().has('https://full.example/new'));
+  resetLibrary();
+});
+
+test('a figure is read whole or not at all', () => {
+  const values = (t) => keyNumbers(t).map((n) => n.value);
+  assert.deepEqual(values('The fund is worth $123,456,789,012,345,678 million today.'), [], 'not the first few groups of a longer number');
+  assert.deepEqual(values('About 0.1234567 million people moved.'), ['0.1234567 million'], 'not the digits after the decimal point');
+  assert.deepEqual(values('The plan costs $12 million and rates rose 4.25 percent.'), ['$12 million', '4.25 percent']);
+  assert.deepEqual(figuresOf('a 0.0000001 percent chance'), [['%', 1e-7]], 'a long fraction keeps its value');
+  assert.deepEqual(figuresOf('4.25 percent and 1,200 dead'), [['%', 4.25], ['deaths', 1200]]);
+  assert.deepEqual(figuresOf('12,345,678,901,234,567,890 votes'), [], 'an over-long number is skipped, not cut down');
+});
+
+test('"tips for" marks an advice headline only when it is the headline\'s own form', () => {
+  for (const t of ['New law protects tips for hospitality workers', 'Minister tips for the top job quits']) assert.equal(ROUTINE_RELEASE.test(t), false, t);
+  for (const t of ['Tips for staying safe in a heatwave', 'Winter safety tips for drivers', 'Storm season: 5 tips to prepare your home']) assert.equal(ROUTINE_RELEASE.test(t), true, t);
+});
+
+test('yields: last year\'s file stands in only at the turn of the year, and stale figures are an outage', async () => {
+  const realFetch = globalThis.fetch;
+  const day = 24 * 3600 * 1000;
+  const csv = (end, n = 40) => 'Date,"2 Yr","10 Yr"\n' + Array.from({ length: n }, (_, i) => { const d = new Date(end - i * day); return `${d.getUTCMonth() + 1}/${d.getUTCDate()}/${d.getUTCFullYear()},3.9,4.${String(10 + i).slice(-2)}`; }).join('\n');
+  const serve = (byYear) => { globalThis.fetch = async (u) => { const url = String(u); for (const [y, body] of Object.entries(byYear)) if (url.includes(DATA_SOURCES.treasury.url(Number(y)))) return body == null ? new Response('no', { status: 503 }) : new Response(body, { status: 200 }); return new Response('no', { status: 503 }); }; };
+  const treasury = () => dataState().report.find((r) => r.id === 'data-treasury');
+  try {
+    setDataStories([]);
+    // Mid-December: this year's file fails. Last December's yields must not be published as today's.
+    const dec = Date.UTC(2026, 11, 15, 12);
+    serve({ 2026: null, 2025: csv(Date.UTC(2025, 11, 31)) });
+    assert.deepEqual(await refreshData({ force: true, now: dec }), []);
+    assert.equal(treasury().ok, false);
+
+    // 3 January: this year's file is not there yet; last week's closes are the latest there are.
+    const jan = Date.UTC(2027, 0, 3, 12);
+    serve({ 2027: null, 2026: csv(Date.UTC(2026, 11, 31)) });
+    const early = await refreshData({ force: true, now: jan });
+    assert.deepEqual(early.map((x) => x.id), ['d-markets']);
+    assert.equal(treasury().ok, true);
+
+    // The file downloads, but its newest row is weeks old: an outage, not today's figures.
+    setDataStories([]);
+    serve({ 2026: csv(Date.UTC(2026, 10, 20)) });
+    assert.deepEqual(await refreshData({ force: true, now: dec }), []);
+    assert.match(treasury().error, /out of date/);
+  } finally { globalThis.fetch = realFetch; setDataStories([]); }
+});
+
+test('a publisher blocked while its figures were downloading is not published when they arrive', async () => {
+  const realFetch = globalThis.fetch;
+  const now = Date.UTC(2026, 11, 15, 12), day = 24 * 3600 * 1000;
+  const csv = 'Date,"2 Yr","10 Yr"\n' + Array.from({ length: 40 }, (_, i) => { const d = new Date(now - i * day); return `${d.getUTCMonth() + 1}/${d.getUTCDate()}/${d.getUTCFullYear()},3.9,4.2`; }).join('\n');
+  let blockedNow = false;
+  globalThis.fetch = async (u) => {
+    if (!String(u).includes(DATA_SOURCES.treasury.url(2026))) return new Response('no', { status: 503 });
+    blockedNow = true; // the editor removes the publisher while this is in the air
+    return new Response(csv, { status: 200 });
+  };
+  try {
+    setDataStories([]);
+    const stories = await refreshData({ force: true, now, blocked: (g) => blockedNow && g === DATA_SOURCES.treasury.group });
+    assert.deepEqual(stories, []);
+    assert.equal(dataState().report.find((r) => r.id === 'data-treasury').ok, false);
+  } finally { globalThis.fetch = realFetch; setDataStories([]); }
 });

@@ -79,3 +79,18 @@ test('"e.g." and "i.e." are not part of what someone is interested in', () => {
   assert.ok(!r.interests.some((x) => /^(EG|IE|etc)\b/i.test(x)), JSON.stringify(r.interests));
   assert.ok(u('U.S. politics, e.g. the Senate').topics.includes('us'), 'real abbreviations still work beside it');
 });
+
+test('"but no", "but nothing about" and a refused "everything" are read as exclusions', () => {
+  const some = ['world', 'us', 'politics', 'business', 'tech', 'science', 'health', 'climate'].map((id) => ({ id }));
+  let u = understand('science but no politics', some);
+  assert.deepEqual([u.topics, u.excluded], [['science'], ['politics']]);
+  u = understand('science but nothing about politics', some);
+  assert.deepEqual([u.topics, u.excluded], [['science'], ['politics']]);
+  u = understand("I don't want everything, only science", some);
+  assert.deepEqual(u.topics, ['science'], 'a refused "everything" does not switch every section on');
+  assert.deepEqual(u.interests, []);
+  u = understand('everything except politics', some);
+  assert.equal(u.topics.length, some.length - 1);
+  assert.deepEqual(u.excluded, ['politics']);
+  assert.equal(understand('a bit of everything', some).topics.length, some.length);
+});

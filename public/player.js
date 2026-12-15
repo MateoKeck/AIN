@@ -34,7 +34,7 @@ export class Voice {
 
   start(seg, { muted = this.muted } = {}) {
     this.stop();
-    Object.assign(this, { seg, muted, paused: false, fraction: 0, elapsed: 0 });
+    Object.assign(this, { seg, muted, paused: false, fraction: 0, elapsed: 0, heard: 0, reports: false });
     const token = this.token;
     if (seg.audioUrl) {
       this.mode = 'audio';
@@ -72,14 +72,23 @@ export class Voice {
     const text = this.seg.text;
     const u = new SpeechSynthesisUtterance(text.slice(from));
     u.rate = this.rate;
-    u.onboundary = (e) => { if (token === this.token && this.utterance === u) this.#set(Math.max(this.fraction, (from + e.charIndex) / text.length)); };
+    u.onboundary = (e) => {
+      if (token !== this.token || this.utterance !== u) return;
+      this.reports = true; // this device's voice says where it is
+      this.heard = Math.max(this.heard, from + e.charIndex);
+      this.#set(Math.max(this.fraction, (from + e.charIndex) / text.length));
+    };
     u.onend = () => { if (token === this.token && this.utterance === u && this.mode === 'speech') this.#done(); };
     u.onerror = (e) => { if (token === this.token && this.utterance === u && this.mode === 'speech' && e.error !== 'interrupted' && e.error !== 'canceled') this.mode = 'silent'; };
     if (speechOwner && speechOwner !== this) speechOwner.#interrupted();
     synth.cancel();
+    // cancel() and speak() both leave the queue paused if another voice paused it, and the new
+    // utterance would then sit there unspoken while this voice reports that it is playing.
+    synth.resume();
     speechOwner = this;
     this.utterance = u;
     this.cut = false;
+    this.heard = Math.max(this.heard, from);
     synth.speak(u);
     return true;
   }
@@ -92,10 +101,15 @@ export class Voice {
     if (!this.paused) { this.paused = true; this.cb.onInterrupted?.(); }
   }
 
-  /** Where to pick speech up again: the start of the sentence the listener was in. */
-  #resumeChar() {
+  /**
+   * Where to pick speech up again: the start of the sentence the listener was in.
+   * `spoken` asks for the last position the device's voice confirmed (so nothing unheard is
+   * skipped when it speaks more slowly than the estimate). The time estimate is used for captions
+   * that ran without sound, and for the few voices that never report their position.
+   */
+  #resumeChar({ spoken = false } = {}) {
     const text = this.seg?.text || '';
-    const at = Math.floor(this.fraction * text.length);
+    const at = spoken && this.reports ? Math.min(this.heard, text.length) : Math.floor(this.fraction * text.length);
     const before = text.slice(0, at);
     const cut = Math.max(before.lastIndexOf('. '), before.lastIndexOf('? '), before.lastIndexOf('! '));
     return cut < 0 ? 0 : cut + 2;
@@ -116,7 +130,7 @@ export class Voice {
       const synth = window.speechSynthesis;
       // Still ours and merely paused: carry on. Otherwise the queue was taken or emptied: speak again.
       if (speechOwner === this && !this.cut && synth.speaking) synth.resume();
-      else if (!this.#speak(this.#resumeChar())) this.mode = 'silent';
+      else if (!this.#speak(this.#resumeChar({ spoken: true }))) this.mode = 'silent';
     }
   }
 

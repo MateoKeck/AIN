@@ -15,7 +15,7 @@ const TOPIC_WORDS = {
   sports: /\b(sports?|football|soccer|basketball|baseball|tennis|golf|nfl|nba|mlb|nhl|olympics?|formula 1|f1|cricket|rugby)\b/i,
   entertainment: /\b(entertainment|movies?|films?|music|tv|television|celebrit\w*|hollywood|gaming|video games?|books?|arts?|culture|theat(?:er|re))\b/i,
 };
-const FILLER = /^(?:(?:please )?(?:tell|show|give|send) (?:me|us)(?: about| more about)?|i(?:'|’)?m (?:really )?(?:interested in|into|curious about)|i (?:really )?(?:like|love|care about|follow|want(?: to (?:know|hear|read|keep up))?)(?: about| with)?|interested in|anything (?:about|on|to do with)|everything (?:about|on)|(?:the )?(?:latest|news|updates?|stories|stuff)(?: about| on| in| from)?|what(?:'|’)?s (?:happening|going on) (?:in|with)|mostly|mainly|especially|also|plus|some|new|a bit of|a little|lots of|more|keep up with|all things|things like|the)\s+/i;
+const FILLER = /^(?:(?:please )?(?:tell|show|give|send) (?:me|us)(?: about| more about)?|i(?:'|’)?m (?:really )?(?:interested in|into|curious about)|i (?:really )?(?:like|love|care about|follow|want(?: to (?:know|hear|read|keep up))?)(?: about| with)?|interested in|anything (?:about|on|to do with)|everything (?:about|on)|(?:the )?(?:latest|news|updates?|stories|stuff)(?: about| on| in| from)?|what(?:'|’)?s (?:happening|going on) (?:in|with)|mostly|mainly|especially|only|just|also|plus|some|new|a bit of|a little|lots of|more|keep up with|all things|things like|the)\s+/i;
 const TRAILING = /\s+(?:news|stuff|things|updates?|stories|too|as well|please|in general|generally)$/i;
 // A phrase that is nothing more than the name of a section adds nothing as a "specific interest".
 const GENERIC = /^(?:world|international|global|us|u\.s\.?|usa|america|politics|political|government|business|economy|the economy|economics|finance|markets?|tech|technology|science|health|medicine|climate|environment|energy|sports?|entertainment|culture|news|everything|anything|all)$/i;
@@ -41,6 +41,7 @@ export function understand(text, available) {
   const wanted = new Set(), unwanted = new Set();
   const interests = [];
   const seen = new Set();
+  let everything = false; // asked for in a positive clause ("a bit of everything"), not "I don't want everything"
   // Sentences, then comma-separated segments. A segment that opens with a negative ("no sports or
   // celebrities") is negative throughout, until a new "I ..." clause starts.
   // "everything except politics" and "science but not sport" read as "..., not politics".
@@ -48,7 +49,7 @@ export function understand(text, available) {
     .replace(/\b(?:e\.g\.|i\.e\.|etc\.?|a\.k\.a\.)(?=[\s,;:)]|$)/gi, ', ') // "e.g. space": the abbreviation is not part of the interest
     .replace(/\b(?:[A-Za-z]\.){2,}/g, (m) => m.replace(/\./g, '').toUpperCase() + ' ') // "U.S." and "A.I." are not sentence ends
     .replace(/\b(?:anything|everything|all)\s+but\s+/gi, 'everything, not ')
-    .replace(/\s+(?:except(?: for)?|excluding|apart from|other than|but not|without)\s+/gi, ', not ');
+    .replace(/\s+(?:except(?: for)?|excluding|apart from|other than|but not|but no|but nothing (?:about|on|to do with)|without)\s+/gi, ', not ');
   for (const segment of plain.split(/[,;\n.!?]+|\s+but\s+(?=(?:never|i)\b)/i)) {
     let negative = false;
     for (let part of segment.split(/\s+(?:and|&|plus|as well as|or)\s+/i)) {
@@ -58,6 +59,7 @@ export function understand(text, available) {
       else if (/^i\b/i.test(part)) negative = false;
       for (const id of Object.keys(TOPIC_WORDS)) if (pointsAt(id, part)) (negative ? unwanted : wanted).add(id);
       if (negative) continue;
+      if (EVERYTHING.test(part)) everything = true;
       for (let i = 0; i < 4 && FILLER.test(part); i++) part = part.replace(FILLER, '');
       part = part.replace(TRAILING, '').trim();
       const words = part.split(/\s+/).filter(Boolean);
@@ -69,7 +71,7 @@ export function understand(text, available) {
       interests.push(part);
     }
   }
-  if (EVERYTHING.test(plain)) for (const id of have) if (!unwanted.has(id)) wanted.add(id); // "everything except politics"
+  if (everything) for (const id of have) if (!unwanted.has(id)) wanted.add(id); // "everything except politics"
   const ids = Object.keys(TOPIC_WORDS);
   return {
     topics: ids.filter((id) => wanted.has(id) && have.has(id)),

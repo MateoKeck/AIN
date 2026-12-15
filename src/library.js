@@ -230,13 +230,19 @@ export const isRemoved = (id, now = Date.now()) => Object.hasOwn(db.removed, id)
  * out of their feeds and only the later ones were left.
  */
 export function extendRemoval(urls) {
-  const target = Object.values(db.removed).find((x) => (x.urls || []).some((u) => urls.includes(u)));
-  if (!target) return false;
-  const merged = [...new Set([...target.urls, ...urls])].slice(-MAX_REMOVED_URLS);
-  if (merged.length === target.urls.length) return false;
-  target.urls = merged;
-  touch();
-  return true;
+  // Every removal the cluster touches, not just the first: restoring one of them must not let
+  // go of reports that another still covers.
+  let changed = false;
+  for (const target of Object.values(db.removed)) {
+    const have = new Set(target.urls || []);
+    if (!urls.some((u) => have.has(u))) continue;
+    const joining = urls.filter((u) => !have.has(u));
+    if (!joining.length) continue; // compared by content: at the cap the length alone says nothing
+    target.urls = [...have, ...joining].slice(-MAX_REMOVED_URLS);
+    changed = true;
+  }
+  if (changed) touch();
+  return changed;
 }
 /** Addresses of every report that belonged to a removed story. */
 export const removedUrls = () => new Set(Object.values(db.removed).flatMap((x) => x.urls || []));

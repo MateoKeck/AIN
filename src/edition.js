@@ -120,7 +120,10 @@ ${sources}`;
   const article = typeof json.article === 'string' && json.article.trim() ? json.article.trim().slice(0, 4000) : json.summary;
   const takeaways = (Array.isArray(json.takeaways) ? json.takeaways : []).filter((t) => typeof t === 'string' && t.trim()).slice(0, 3).map((t) => t.trim().slice(0, 200));
   // Checked against the reports' own words only, not the "[1] … (tier 2)" labels this prompt adds around them.
-  const stray = ungroundedNumbers([json.headline, json.summary, article, ...takeaways].join(' '), sourceWords(c));
+  // Newsroom names are attribution, not facts: "360info explains ..." must not count as the number 360.
+  let written = [json.headline, json.summary, article, ...takeaways].join(' ');
+  for (const name of new Set(c.articles.map((a) => a.source).filter((n) => n && /\d/.test(n)))) written = written.split(name).join(' ');
+  const stray = ungroundedNumbers(written, sourceWords(c));
   if (stray.length) throw new Error('ungrounded numbers: ' + stray.join(', '));
   return { headline: json.headline.slice(0, 140), summary: json.summary.slice(0, 700), article, takeaways, generatedBy: 'claude' };
 }

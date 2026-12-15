@@ -108,8 +108,13 @@ function switchTab(tab, { push = true } = {}) {
 
 // ---- data -------------------------------------------------------------------
 /** Fetch the edition and draw the newspaper. Throws if it cannot be loaded. */
+let editionSeq = 0;
 async function fetchEdition() {
+  const mine = ++editionSeq;
   const edition = await api('/api/edition?' + prefs.query());
+  // Two requests can be out at once (a narration catching up, a Preferences save). The one that
+  // started last owns the page, whichever answers first; an older answer is dropped.
+  if (mine !== editionSeq) return false;
   state.edition = edition;
   state.stories = new Map([...edition.front, ...(edition.developing || []), ...(edition.data || []), ...edition.sections.flatMap((s) => s.stories)].map((s) => [s.id, s]));
   const built = edition.generatedAt || Date.now();
@@ -119,6 +124,7 @@ async function fetchEdition() {
   document.body.classList.toggle('stale', !!edition.stale);
   if (edition.stale) $('banner').textContent = `News sources are unreachable. Showing the last edition, built ${ago(built)}.`;
   renderRead(edition, ctx);
+  return true;
 }
 
 function dropRundown() {
@@ -217,7 +223,8 @@ function openPrefs() {
       save.disabled = topics.length === 0;
       // Only re-derive the list while the reader is rewriting their description; opening the sheet
       // must not replace what they typed here by hand.
-      if (typed && $('prefsDescribe').value.trim() && interests.length) $('interests').value = interests.join(', ');
+      // A rewritten description that yields none ("science, not politics") clears the old ones.
+      if (typed && $('prefsDescribe').value.trim()) $('interests').value = interests.join(', ');
     },
   });
   $('general').value = p.general;

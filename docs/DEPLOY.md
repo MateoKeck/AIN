@@ -67,19 +67,33 @@ instance until it moves to a database (see [ARCHITECTURE.md](../ARCHITECTURE.md)
 On any Linux host with Node 20.12 or newer:
 
 ```bash
-ACCESS_CODE=choose-a-code DATA_DIR=/var/lib/aina PORT=3000 node src/server.js
+ACCESS_CODE=choose-a-code HOST=127.0.0.1 DATA_DIR=/var/lib/aina PORT=3000 node src/server.js
 ```
 
-Put it behind a reverse proxy that terminates HTTPS (Caddy does this with no configuration beyond
-the domain name) and passes `X-Forwarded-Proto`, which the app uses to mark its cookies secure.
+Put it behind a reverse proxy on the same machine that terminates HTTPS (Caddy does this with no
+configuration beyond the domain name) and passes `X-Forwarded-Proto`, which the app uses to mark
+its cookies secure. `HOST=127.0.0.1` matters: with an access code the app otherwise listens on
+every interface, and port 3000 would stay reachable around the proxy.
 
 ## Behind a proxy or a host's load balancer: set `TRUST_PROXY=1`
 
 On Fly.io, Render, Railway, behind Caddy or nginx, or through a tunnel, every request reaches the
 app from the proxy's own address. Set `TRUST_PROXY=1` so the sign-in limiter counts wrong guesses
 per visitor (it reads the last `X-Forwarded-For` entry, the one your proxy added). Without it,
-all visitors share one allowance of eight wrong codes per 15 minutes. Leave it unset when the
-app is reached directly, because a visitor could then fake the header.
+all visitors share one allowance of eight wrong codes per 15 minutes.
+
+Set it only when both of these are true, because the app believes that header from whoever
+connects:
+
+1. **The proxy is the only way in.** Nothing else can reach the app's port: bind it to loopback
+   (`HOST=127.0.0.1`, or Docker's `-p 127.0.0.1:3000:3000`) for a proxy on the same machine, or
+   restrict the port to the proxy with firewall or private-network rules. A visitor who can
+   connect directly can send any `X-Forwarded-For` they like and get a fresh allowance each time.
+2. **The proxy appends to or replaces `X-Forwarded-For`** (Caddy, nginx with
+   `proxy_add_x_forwarded_for`, and the hosts above do). A proxy that passes the visitor's own
+   header through unchanged gives the same hole.
+
+Leave it unset when the app is reached directly.
 
 The limiter also has a ceiling of 300 wrong codes per 15 minutes from all addresses together.
 Only guesses that got past the per-visitor limit count toward it, so one address cannot use it
