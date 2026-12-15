@@ -187,8 +187,15 @@ async function download(id, { url, group }, startedAt = removalsOf(group)) {
 /** The picture for a registered id: { buf, type } or null. Fetched once, then served from disk. */
 export async function imageFor(id) {
   if (!/^[a-f0-9]{24}$/.test(id)) return null;
+  const owner = owners[id];
+  const removedBefore = owner ? removalsOf(owner) : 0;
   for (const ext of Object.keys(MIME)) {
-    try { const buf = await readFile(path.join(DIR, `${id}.${ext}`)); meter.cache('image', true); return { buf, type: MIME[ext] }; } catch { /* next */ }
+    let buf;
+    try { buf = await readFile(path.join(DIR, `${id}.${ext}`)); } catch { continue; }
+    // The publisher can be removed while the file is being read: those bytes are not sent.
+    if (owner && (removalsOf(owner) !== removedBefore || isBlocked(owner))) return null;
+    meter.cache('image', true);
+    return { buf, type: MIME[ext] };
   }
   const entry = known.get(id);
   if (!entry || (entry.group && isBlocked(entry.group)) || Date.now() - (failed.get(id) || 0) < 10 * 60 * 1000) return null;
