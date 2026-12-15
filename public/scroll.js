@@ -282,7 +282,12 @@ export function createScroll(root, ctx) {
       const latest = ctx.story(c.storyId);
       const story = latest && pinned ? { ...pinned, ...latest, media: latest.media || pinned.media } : pinned;
       const v = story.media?.visual?.type;
-      const el = c.format === 'video' && c.clip ? videoCard(story, c.clip, i + 1, total)
+      // A pinned clip was narrated and captioned from the story as it stood then. If the story has
+      // since been corrected or rewritten, the clip would say the old words under the new
+      // headline, so that card is shown as a written card instead.
+      const revised = !!(latest && pinned) && (latest.version !== pinned.version || (latest.correction?.at || 0) !== (pinned.correction?.at || 0)
+        || latest.headline !== pinned.headline || latest.summary !== pinned.summary);
+      const el = c.format === 'video' && c.clip && !revised ? videoCard(story, c.clip, i + 1, total)
         : (c.format === 'chart' || c.format === 'map') && (v === 'chart' || v === 'map') ? dataCard(story, i + 1, total)
         : c.format === 'photo' && v === 'photo' ? photoCard(story, i + 1, total)
         : c.format === 'numbers' && story.media?.numbers?.length ? numbersCard(story, i + 1, total)
