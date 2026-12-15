@@ -1,0 +1,117 @@
+// The picture cache when a publisher is removed while one of its pictures is still downloading.
+// Nothing here touches the network: the name lookup and the HTTP request are stand-ins, and the
+// picture is a few bytes that start like a PNG.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import dns from 'node:dns/promises';
+import fsp from 'node:fs/promises';
+import http from 'node:http';
+import path from 'node:path';
+import { EventEmitter } from 'node:events';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+import { Readable } from 'node:stream';
+import { DATA_DIR } from '../src/paths.js';
+
+const DIR = path.join(DATA_DIR, 'images');
+const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52]);
+const cached = (id) => (existsSync(DIR) ? readdirSync(DIR).filter((f) => f.startsWith(id)) : []);
+const owners = () => JSON.parse(readFileSync(path.join(DIR, 'owners.json'), 'utf8'));
+const settle = () => new Promise((r) => setTimeout(r, 50)); // lets the queued save of owners.json finish
+
+/**
+ * A stand-in picture server. Each request waits until the test lets it answer, so the test can
+ * act while the download is under way. `asked` resolves when a request has gone out.
+ */
+function pictureServer(t) {
+  let answer, sent;
+  const asked = new Promise((r) => { sent = r; });
+  const gate = new Promise((r) => { answer = r; });
+  t.mock.method(dns, 'lookup', async () => [{ address: '93.184.216.34', family: 4 }]);
+  t.mock.method(http, 'get', (_url, _opts, onResponse) => {
+    const req = new EventEmitter();
+    req.destroy = () => {};
+    gate.then(() => onResponse(Object.assign(Readable.from([PNG]), { statusCode: 200, headers: {} })));
+    sent();
+    return req;
+  });
+  return { asked, answer };
+}
+
+const images = await import('../src/images.js');
+
+test('a picture is downloaded once, recorded against its publisher, and deleted with it', async (t) => {
+  const server = pictureServer(t);
+  const pic = images.registerImage({ url: 'http://pictures.example.org/kept.png', group: 'kept-publisher' });
+  const pending = images.imageFor(pic.id);
+  await server.asked;
+  server.answer();
+  const got = await pending;
+  assert.equal(got?.type, 'image/png');
+  assert.deepEqual(cached(pic.id), [`${pic.id}.png`]);
+  await settle();
+  assert.equal(owners()[pic.id], 'kept-publisher');
+
+  assert.equal(http.get.mock.callCount(), 1);
+  assert.equal((await images.imageFor(pic.id))?.type, 'image/png');
+  assert.equal(http.get.mock.callCount(), 1, 'the second request is served from disk');
+
+  assert.equal(images.dropImagesOf('kept-publisher'), 1);
+  assert.deepEqual(cached(pic.id), []);
+  await settle();
+  assert.equal(owners()[pic.id], undefined);
+  assert.equal(await images.imageFor(pic.id), null, 'and it is not fetched again');
+  assert.equal(http.get.mock.callCount(), 1);
+});
+
+test('a publisher removed while its picture is downloading: the picture is not kept', async (t) => {
+  const server = pictureServer(t);
+  const pic = images.registerImage({ url: 'http://pictures.example.org/mid-download.png', group: 'removed-publisher' });
+  const pending = images.imageFor(pic.id);
+  await server.asked;                          // the request is out
+  images.dropImagesOf('removed-publisher');    // the editor removes the publisher
+  server.answer();                             // then the picture arrives
+  assert.equal(await pending, null);
+  assert.deepEqual(cached(pic.id), [], 'nothing was written');
+  await settle();
+  assert.equal(owners()[pic.id], undefined);
+});
+
+test('a publisher removed while its picture is being written: the file is taken back out', async (t) => {
+  const server = pictureServer(t);
+  const pic = images.registerImage({ url: 'http://pictures.example.org/mid-write.png', group: 'removed-while-writing' });
+  // The removal lands between the bytes reaching disk and the file getting its final name.
+  const realWrite = fsp.writeFile;
+  t.mock.method(fsp, 'writeFile', async (file, ...rest) => {
+    await realWrite(file, ...rest);
+    if (String(file).endsWith(`${pic.id}.png.tmp`)) images.dropImagesOf('removed-while-writing');
+  });
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+
+  const pending = images.imageFor(pic.id);
+  await server.asked;
+  server.answer();
+  assert.equal(await pending, null);
+  assert.deepEqual(cached(pic.id), [], 'neither the picture nor its temporary file is left behind');
+});
+
+test('a publisher removed just as its picture gets its final name: the file is deleted again', async (t) => {
+  const server = pictureServer(t);
+  const pic = images.registerImage({ url: 'http://pictures.example.org/mid-rename.png', group: 'removed-while-renaming' });
+  const realRename = fsp.rename;
+  t.mock.method(fsp, 'rename', async (from, to) => {
+    await realRename(from, to);
+    if (String(to).endsWith(`${pic.id}.png`)) images.dropImagesOf('removed-while-renaming');
+  });
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+
+  const pending = images.imageFor(pic.id);
+  await server.asked;
+  server.answer();
+  assert.equal(await pending, null);
+  assert.deepEqual(cached(pic.id), []);
+  await settle();
+  assert.equal(owners()[pic.id], undefined);
+});
