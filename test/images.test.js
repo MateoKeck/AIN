@@ -160,3 +160,24 @@ test('a publisher removed just as its picture gets its final name: the file is d
   await images.ownersSaved();
   assert.equal(owners()[pic.id], undefined);
 });
+
+test('a publisher removed while its cached picture is being read: the bytes are not sent', async (t) => {
+  const server = pictureServer(t);
+  server.answer();
+  const pic = images.registerImage({ url: 'http://pictures.example.org/mid-read.png', group: 'removed-while-reading' });
+  assert.equal((await images.imageFor(pic.id))?.type, 'image/png', 'downloaded and cached');
+  assert.equal((await images.imageFor(pic.id))?.type, 'image/png', 'and served from disk');
+
+  // The removal lands after the file has been read and before it is sent.
+  const realRead = fsp.readFile;
+  t.mock.method(fsp, 'readFile', async (file, ...rest) => {
+    const buf = await realRead(file, ...rest);
+    if (String(file).endsWith(`${pic.id}.png`)) images.dropImagesOf('removed-while-reading');
+    return buf;
+  });
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+
+  assert.equal(await images.imageFor(pic.id), null);
+  assert.deepEqual(cached(pic.id), []);
+});
