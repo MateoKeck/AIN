@@ -227,3 +227,24 @@ test('signing out ends the session', async () => {
   assert.equal(out.status, 302);
   assert.match(out.headers.get('set-cookie'), /Max-Age=0/);
 });
+
+test('a correct code refunds only the guesses counted in the current shared window', () => {
+  const minute = 60 * 1000, t = 1_900_000_000_000;
+  // Fill the shared allowance to one short of its ceiling, all in one window.
+  resetAttempts();
+  for (let i = 0; i < 299; i++) allowAttempt('filler-' + i, t);
+  assert.equal(allowAttempt('typo', t), true, 'the 300th guess gets through');
+  assert.equal(allowAttempt('late', t), false, 'the ceiling is reached');
+  clearAttempts('typo'); // signs in correctly in the same window: its one guess comes back out
+  assert.equal(allowAttempt('late', t), true);
+
+  // Now a guess counted near the end of one window, and a correct code after the shared window rolled over.
+  resetAttempts();
+  allowAttempt('opener', t);                        // opens shared window 1
+  for (let i = 0; i < 5; i++) allowAttempt('typo', t + 14 * minute); // five wrong codes late in window 1
+  for (let i = 0; i < 299; i++) allowAttempt('next-' + i, t + 16 * minute); // window 2 fills to one short
+  clearAttempts('typo');                            // still inside typo's own 15 minutes
+  assert.equal(allowAttempt('one-more', t + 16 * minute), true, 'the 300th guess of window 2');
+  assert.equal(allowAttempt('too-many', t + 16 * minute), false, 'window 1 guesses were not refunded into window 2');
+  resetAttempts();
+});

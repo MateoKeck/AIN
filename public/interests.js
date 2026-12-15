@@ -16,9 +16,9 @@ const TOPIC_WORDS = {
   entertainment: /\b(entertainment|movies?|films?|music|tv|television|celebrit\w*|hollywood|gaming|video games?|books?|arts?|culture|theat(?:er|re))\b/i,
 };
 const FILLER = /^(?:(?:please )?(?:tell|show|give|send) (?:me|us)(?: about| more about)?|i(?:'|’)?m (?:really )?(?:interested in|into|curious about)|i (?:really )?(?:like|love|care about|follow|want(?: to (?:know|hear|read|keep up))?)(?: about| with)?|interested in|anything (?:about|on|to do with)|everything (?:about|on)|(?:the )?(?:latest|news|updates?|stories|stuff)(?: about| on| in| from)?|what(?:'|’)?s (?:happening|going on) (?:in|with)|mostly|mainly|especially|only|just|also|plus|some|new|a bit of|a little|lots of|more|keep up with|all things|things like|the)\s+/i;
-const TRAILING = /\s+(?:news|stuff|things|updates?|stories|too|as well|please|in general|generally)$/i;
+const TRAILING = /\s+(?:news|stuff|things|updates?|stories|too|as well|please|in general|generally|(?:is|are|would be|sounds?) (?:fine|ok|okay|good|great|welcome))$/i;
 // A phrase that is nothing more than the name of a section adds nothing as a "specific interest".
-const GENERIC = /^(?:world|international|global|us|u\.s\.?|usa|america|politics|political|government|business|economy|the economy|economics|finance|markets?|tech|technology|science|health|medicine|climate|environment|energy|sports?|entertainment|culture|news|everything|anything|all)$/i;
+const GENERIC = /^(?:world|international|global|us|u\.s\.?|usa|america|politics|political|government|business|economy|the economy|economics|finance|markets?|tech|technology|science|health|medicine|climate|environment|energy|sports?|entertainment|culture|news|(?:everything|anything|all)(?: else)?|(?:all )?the rest)$/i;
 
 // A part of the description that says what the reader does NOT want.
 const NEGATIVE = /^(?:but\s+)?(?:not?\b|never\b|except\b|without\b|nothing\b|less\b|skip\b|avoid\b|ignore\b|i (?:do not|don['’]?t|dont|am not|hate|can['’]?t stand)\b|i['’]m not\b|not interested\b|tired of\b|sick of\b)/i;
@@ -27,7 +27,7 @@ const NEGATIVE_LEAD = /^(?:but\s+)?(?:(?:i )?(?:do not|don['’]?t|dont) (?:care
 // "US" in capitals is the country; "us" is just a word, so that one check is case-sensitive.
 const pointsAt = (id, part) => TOPIC_WORDS[id].test(part) || (id === 'us' && /\bUS\b/.test(part));
 const QUESTION = /^(?:what|how|why|who|when|where|whether)\b/i; // "what the Fed does" is not a phrase to match stories on
-const EVERYTHING = /\b(?:everything|(?:a )?(?:little )?bit of everything|all (?:of it|topics|the news|news|sections))\b/i;
+const EVERYTHING = /\b(?:everything|anything else|(?:all )?the rest|(?:a )?(?:little )?bit of everything|all (?:of it|topics|the news|news|sections))\b/i;
 
 /**
  * Turn a free-text description into { topics, interests, missing, excluded }.
@@ -50,7 +50,7 @@ export function understand(text, available) {
     .replace(/\b(?:[A-Za-z]\.){2,}/g, (m) => m.replace(/\./g, '').toUpperCase() + ' ') // "U.S." and "A.I." are not sentence ends
     .replace(/\b(?:anything|everything|all)\s+but\s+/gi, 'everything, not ')
     .replace(/\s+(?:except(?: for)?|excluding|apart from|other than|but not|but no|but nothing (?:about|on|to do with)|without)\s+/gi, ', not ');
-  for (const segment of plain.split(/[,;\n.!?]+|\s+but\s+(?=(?:never|i)\b)/i)) {
+  for (const segment of plain.split(/[,;\n.!?]+|\s+but\s+(?=(?:never|i|everything|anything|all|the rest)\b)/i)) {
     let negative = false;
     for (let part of segment.split(/\s+(?:and|&|plus|as well as|or)\s+/i)) {
       part = part.replace(/\s+/g, ' ').trim().replace(/^["“'‘(]+|["”'’)]+$/g, '');

@@ -70,10 +70,19 @@ On any Linux host with Node 20.12 or newer:
 ACCESS_CODE=choose-a-code HOST=127.0.0.1 DATA_DIR=/var/lib/aina PORT=3000 node src/server.js
 ```
 
-Put it behind a reverse proxy on the same machine that terminates HTTPS (Caddy does this with no
-configuration beyond the domain name) and passes `X-Forwarded-Proto`, which the app uses to mark
-its cookies secure. `HOST=127.0.0.1` matters: with an access code the app otherwise listens on
-every interface, and port 3000 would stay reachable around the proxy.
+Put it behind a reverse proxy on the same machine that terminates HTTPS and passes
+`X-Forwarded-Proto`, which the app uses to mark its cookies secure. With Caddy the whole
+configuration is the domain name and where the app listens (the address and port must match the
+`HOST` and `PORT` above):
+
+```
+news.example.com {
+    reverse_proxy 127.0.0.1:3000
+}
+```
+
+`HOST=127.0.0.1` matters: with an access code the app otherwise listens on every interface, and
+port 3000 would stay reachable around the proxy.
 
 ## Behind a proxy or a host's load balancer: set `TRUST_PROXY=1`
 
@@ -86,9 +95,16 @@ Set it only when both of these are true, because the app believes that header fr
 connects:
 
 1. **The proxy is the only way in.** Nothing else can reach the app's port: bind it to loopback
-   (`HOST=127.0.0.1`, or Docker's `-p 127.0.0.1:3000:3000`) for a proxy on the same machine, or
-   restrict the port to the proxy with firewall or private-network rules. A visitor who can
-   connect directly can send any `X-Forwarded-For` they like and get a fresh allowance each time.
+   (`HOST=127.0.0.1`) for a proxy on the same machine, or restrict the port to the proxy with
+   firewall or private-network rules. A visitor who can connect directly can send any
+   `X-Forwarded-For` they like and get a fresh allowance each time.
+
+   With Docker, `-p 127.0.0.1:3000:3000` covers access from the host only, and only fully on
+   Docker Engine 28.0.0 or newer: on older releases other machines on the same local network
+   can still reach a port published to localhost, so add a firewall rule that blocks port 3000
+   from outside first. Other containers on the same Docker network can also reach the app's
+   container directly, whatever is published: put the app and its proxy on a network that no
+   other container joins.
 2. **The proxy appends to or replaces `X-Forwarded-For`** (Caddy, nginx with
    `proxy_add_x_forwarded_for`, and the hosts above do). A proxy that passes the visitor's own
    header through unchanged gives the same hole.

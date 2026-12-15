@@ -50,19 +50,23 @@ export function allowAttempt(ip, now = Date.now()) {
   if (a && a.resetAt >= now && a.count >= MAX_ATTEMPTS) { a.count++; return false; }
   if (everyone.count >= MAX_GLOBAL) return false;
   everyone.count++;
-  if (a && a.resetAt >= now) { a.count++; return true; }
+  if (a && a.resetAt >= now) { a.count++; a.counted = a.window === everyone.resetAt ? a.counted + 1 : 1; a.window = everyone.resetAt; return true; }
   if (attempts.size >= MAX_TRACKED) {
     // Forget windows that have ended; if that is not enough, forget the oldest. The table never grows past its cap.
     for (const [k, v] of attempts) if (v.resetAt < now) attempts.delete(k);
     for (const k of attempts.keys()) { if (attempts.size < MAX_TRACKED) break; attempts.delete(k); }
   }
-  attempts.set(ip, { count: 1, resetAt: now + WINDOW_MS });
+  attempts.set(ip, { count: 1, resetAt: now + WINDOW_MS, window: everyone.resetAt, counted: 1 });
   return true;
 }
-/** A correct code gives that address a clean slate (and takes its guesses back out of the shared count). */
+/**
+ * A correct code gives that address a clean slate, and takes back out of the shared count the
+ * guesses it added to the CURRENT shared window. Guesses counted in a window that has since
+ * rolled over are not refunded: they are no longer in the count.
+ */
 export function clearAttempts(ip) {
   const a = attempts.get(ip);
-  if (a) everyone.count = Math.max(0, everyone.count - Math.min(a.count, MAX_ATTEMPTS));
+  if (a && a.window === everyone.resetAt) everyone.count = Math.max(0, everyone.count - a.counted);
   attempts.delete(ip);
 }
 /** Test helper. */

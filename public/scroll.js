@@ -100,6 +100,7 @@ export function createScroll(root, ctx) {
       return loading;
     }
     if (builtFor !== drawn(d)) build();
+    else track(active); // same cards as before: leaving the tab stopped the count for the card on screen
     clearInterval(clockTimer);
     clockTimer = setInterval(() => {
       if (ctx.tab() !== 'scroll' || document.hidden || !d || d.done) return;
@@ -344,6 +345,18 @@ export function createScroll(root, ctx) {
     setActive(resumeAt);
   }
 
+  /** A card counts as seen once it has been on screen for a moment. */
+  function track(i) {
+    clearTimeout(dwell);
+    const c = d?.feed?.cards?.[i - 1];
+    if (!c) return;
+    dwell = setTimeout(() => {
+      if (!d) return;
+      seen.mark(c.storyId, 'scroll');
+      if (!d.viewed.includes(c.storyId)) daily.update(d, { viewed: [...d.viewed, c.storyId] });
+    }, 1500);
+  }
+
   function setActive(i) {
     if (i === active || !d) return;
     active = i;
@@ -359,12 +372,8 @@ export function createScroll(root, ctx) {
     top.fill.style.width = Math.min(100, (Math.max(0, i) / (total + 1)) * 100) + '%';
     top.bar.setAttribute('aria-valuenow', String(Math.min(total, Math.max(0, i))));
     top.bar.setAttribute('aria-valuetext', top.count.textContent);
+    track(i);
     if (cardIndex >= 0 && cardIndex < total) {
-      const c = feed.cards[cardIndex];
-      dwell = setTimeout(() => {
-        seen.mark(c.storyId, 'scroll');
-        if (!d.viewed.includes(c.storyId)) daily.update(d, { viewed: [...d.viewed, c.storyId] });
-      }, 1500);
       const ui = pages[i]._clip;
       if (ui && prefs.get().autoplay) playClip(ui, { muted: true }); // autoplay is opt-in, muted, and never chains to the next card
     }

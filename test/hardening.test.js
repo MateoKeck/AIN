@@ -7,6 +7,8 @@
 import test from 'node:test';
 import { execFileSync } from 'node:child_process';
 import os from 'node:os';
+import path from 'node:path';
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
 import { SOURCES } from '../src/sources.js';
@@ -510,4 +512,20 @@ test('a publisher blocked while its figures were downloading is not published wh
     assert.deepEqual(stories, []);
     assert.equal(dataState().report.find((r) => r.id === 'data-treasury').ok, false);
   } finally { globalThis.fetch = realFetch; setDataStories([]); }
+});
+
+test('pictures cached before owners were recorded are cleared once, and never again', () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'aina-images-'));
+  const images = path.join(dir, 'images');
+  mkdirSync(images);
+  writeFileSync(path.join(images, 'aaaaaaaaaaaaaaaaaaaaaaaa.jpg'), 'old picture, publisher unknown');
+  const env = { ...process.env, DATA_DIR: dir };
+  delete env.NODE_TEST_CONTEXT; // a real start, pointed at this folder
+  const start = () => execFileSync(process.execPath, ['--input-type=module', '-e', `await import(${JSON.stringify(fileURLToPath(new URL('../src/images.js', import.meta.url)))})`], { env, encoding: 'utf8' });
+  start();
+  assert.equal(existsSync(path.join(images, 'aaaaaaaaaaaaaaaaaaaaaaaa.jpg')), false, 'a picture with no known publisher is cleared at the first start');
+  assert.equal(existsSync(path.join(images, 'owners.json')), true, 'and the record now exists');
+  writeFileSync(path.join(images, 'bbbbbbbbbbbbbbbbbbbbbbbb.jpg'), 'downloaded since');
+  start();
+  assert.equal(existsSync(path.join(images, 'bbbbbbbbbbbbbbbbbbbbbbbb.jpg')), true, 'later starts leave the cache alone');
 });
