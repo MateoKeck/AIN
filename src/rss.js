@@ -11,6 +11,9 @@ const ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ', 
 
 export const MAX_SUMMARY = 600;
 export const MAX_CONTENT = 12000;
+export const MAX_TITLE = 300;
+const MAX_ITEM = 400000;  // characters of one <item>; real ones are a few thousand
+const MAX_ITEMS = 200;
 
 export function decodeEntities(s = '') {
   return s
@@ -23,12 +26,78 @@ function safeChar(cp) {
   try { return String.fromCodePoint(cp); } catch { return ''; }
 }
 
-const unwrapCdata = (s) => s.replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1');
-const dropBlocks = (x) => x.replace(/<(script|style|figure|figcaption|iframe|noscript|svg|form|button|aside)\b[\s\S]*?<\/\1>/gi, ' ');
-const dropTags = (x) => x.replace(/<[^>]+>/g, ' ');
+// A feed is untrusted input, so nothing here may take longer than a single pass over it however
+// it is malformed. Patterns of the form "<x … lazily up to </x>" re-scan the rest of the text for
+// every unclosed "<x", which a hostile (or just broken) feed can turn into minutes of work. The
+// helpers below walk forward with indexOf instead and give up on a tag the first time it has no end.
+
+/** ASCII-only lower-casing: the result has exactly the same length and positions as the input. */
+const lowerAscii = (s) => s.replace(/[A-Z]+/g, (m) => m.toLowerCase());
+const isNameEnd = (ch) => ch === '>' || ch === '/' || ch === ' ' || ch === '\n' || ch === '\t' || ch === '\r' || ch === undefined;
+
+function unwrapCdata(s) {
+  let i = s.indexOf('<![CDATA[');
+  if (i === -1) return s;
+  let out = '', from = 0;
+  while (i !== -1) {
+    const end = s.indexOf(']]>', i + 9);
+    if (end === -1) break; // unclosed: leave the rest as it is
+    out += s.slice(from, i) + s.slice(i + 9, end);
+    from = end + 3;
+    i = s.indexOf('<![CDATA[', from);
+  }
+  return out + s.slice(from);
+}
+
+/** Remove each <name …>…</name> for the given names (whole element, content included). */
+function dropElements(x, names) {
+  const lower = lowerAscii(x);
+  const cuts = [];
+  for (const name of names) {
+    const open = '<' + name, close = '</' + name + '>';
+    let i = lower.indexOf(open);
+    while (i !== -1) {
+      if (!isNameEnd(lower[i + open.length])) { i = lower.indexOf(open, i + open.length); continue; } // "<styles", "<asides"
+      const end = lower.indexOf(close, i + open.length);
+      if (end === -1) break;
+      cuts.push([i, end + close.length]);
+      i = lower.indexOf(open, end + close.length);
+    }
+  }
+  if (!cuts.length) return x;
+  cuts.sort((a, b) => a[0] - b[0]);
+  let out = '', from = 0;
+  for (const [a, b] of cuts) {
+    if (a < from) continue; // inside a block already removed
+    out += x.slice(from, a) + ' ';
+    from = b;
+  }
+  return out + x.slice(from);
+}
+const DROPPED = ['script', 'style', 'figure', 'figcaption', 'iframe', 'noscript', 'svg', 'form', 'button', 'aside'];
+const dropBlocks = (x) => dropElements(x, DROPPED);
+const dropTags = (x) => x.replace(/<[^<>]+>/g, ' ');
+
+/** The inner text of each <name …>…</name> in `block`, in order (at most `max`). */
+function elements(block, name, max = 50, lower = lowerAscii(block)) {
+  const out = [];
+  const open = '<' + name.toLowerCase(), close = '</' + name.toLowerCase() + '>';
+  let i = lower.indexOf(open);
+  while (i !== -1 && out.length < max) {
+    if (!isNameEnd(lower[i + open.length])) { i = lower.indexOf(open, i + open.length); continue; } // "<titles"
+    const gt = lower.indexOf('>', i + open.length);
+    if (gt === -1) break;
+    if (lower[gt - 1] === '/') { i = lower.indexOf(open, gt + 1); continue; } // <name/>: nothing inside
+    const end = lower.indexOf(close, gt + 1);
+    if (end === -1) break;
+    out.push(block.slice(gt + 1, end));
+    i = lower.indexOf(open, end + close.length);
+  }
+  return out;
+}
 
 export function stripHtml(s = '') {
-  const strip = (x) => dropTags(x.replace(/<(script|style)[\s\S]*?<\/\1>/gi, ' '));
+  const strip = (x) => dropTags(dropElements(x, ['script', 'style']));
   // Some feeds entity-escape their HTML (&lt;p&gt;): strip, decode, then strip again.
   return decodeLeftovers(strip(decodeEntities(strip(unwrapCdata(s))))).replace(/\s+/g, ' ').trim();
 }
@@ -68,23 +137,21 @@ export function htmlToParagraphs(s = '', max = MAX_CONTENT) {
   return out.join('\n\n');
 }
 
-function tag(block, names) {
+function tag(block, names, lower = lowerAscii(block)) {
   for (const n of names) {
-    const m = block.match(new RegExp(`<${n}(?:\\s[^>]*)?>([\\s\\S]*?)</${n}>`, 'i'));
-    if (m) return m[1];
+    const found = elements(block, n, 1, lower);
+    if (found.length) return found[0];
   }
   return '';
 }
 
-function tagAll(block, name) {
-  return [...block.matchAll(new RegExp(`<${name}(?:\\s[^>]*)?>([\\s\\S]*?)</${name}>`, 'gi'))].map((m) => m[1]);
-}
+const tagAll = (block, name, lower) => elements(block, name, 30, lower);
 
 const attr = (el, name) => { const m = new RegExp(`\\b${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`, 'i').exec(el); return m ? decodeEntities(m[1] ?? m[2]) : ''; };
 
 function linkOf(block) {
   // Atom: prefer rel="alternate", then a link with no rel; never rel="self"/"enclosure"/"edit".
-  const links = block.match(/<link\b[^>]*>/gi) || [];
+  const links = block.match(/<link\b[^<>]*>/gi) || [];
   const withHref = links.filter((l) => /\bhref\s*=/.test(l));
   const pick = withHref.find((l) => /rel\s*=\s*["']alternate["']/i.test(l)) || withHref.find((l) => !/\brel\s*=/i.test(l));
   if (pick) return attr(pick, 'href');
@@ -99,21 +166,21 @@ const IMAGE_EXT = /\.(jpe?g|png|webp|gif|avif)(\?|#|$)/i;
 /** The item's lead image, if the feed names one. Relative URLs are resolved against the item link. */
 function imageOf(block, pageUrl) {
   const candidates = [];
-  for (const el of block.match(/<media:content\b[^>]*>/gi) || []) {
+  for (const el of block.match(/<media:content\b[^<>]*>/gi) || []) {
     const url = attr(el, 'url');
     if (url && (/image/i.test(attr(el, 'medium') + attr(el, 'type')) || IMAGE_EXT.test(url))) candidates.push({ url, alt: attr(el, 'alt'), width: Number(attr(el, 'width')) || 0 });
   }
-  for (const el of block.match(/<enclosure\b[^>]*>/gi) || []) {
+  for (const el of block.match(/<enclosure\b[^<>]*>/gi) || []) {
     const url = attr(el, 'url');
     if (url && (/^image\//i.test(attr(el, 'type')) || IMAGE_EXT.test(url))) candidates.push({ url, alt: attr(el, 'alt'), width: 0 });
   }
-  for (const el of block.match(/<media:thumbnail\b[^>]*>/gi) || []) {
+  for (const el of block.match(/<media:thumbnail\b[^<>]*>/gi) || []) {
     const url = attr(el, 'url');
     if (url) candidates.push({ url, alt: '', width: Number(attr(el, 'width')) || 0 });
   }
   // An <img> inside the description/content (possibly entity-escaped).
   const html = decodeEntities(unwrapCdata(tag(block, ['content:encoded', 'content', 'description', 'summary'])));
-  const img = /<img\b[^>]*>/i.exec(html);
+  const img = /<img\b[^<>]*>/i.exec(html);
   if (img) { const url = attr(img[0], 'src'); if (url) candidates.push({ url, alt: attr(img[0], 'alt'), width: Number(attr(img[0], 'width')) || 0, inline: true }); }
   if (!candidates.length) return null;
   // Prefer the largest declared image; a full-size inline image beats a small thumbnail.
@@ -127,11 +194,28 @@ function imageOf(block, pageUrl) {
   return null;
 }
 
+/** Every <item> (RSS, RDF) or <entry> (Atom), in document order. */
+function itemBlocks(xml) {
+  const lower = lowerAscii(xml);
+  const found = [];
+  for (const name of ['item', 'entry']) {
+    const open = '<' + name, close = '</' + name + '>';
+    let i = lower.indexOf(open);
+    while (i !== -1 && found.length < MAX_ITEMS * 2) {
+      if (!isNameEnd(lower[i + open.length])) { i = lower.indexOf(open, i + open.length); continue; } // "<items>" in RDF
+      const end = lower.indexOf(close, i + open.length);
+      if (end === -1) break;
+      if (end - i <= MAX_ITEM) found.push([i, xml.slice(i, end + close.length)]);
+      i = lower.indexOf(open, end + close.length);
+    }
+  }
+  return found.sort((a, b) => a[0] - b[0]).slice(0, MAX_ITEMS).map(([, block]) => block);
+}
+
 export function parseFeed(xml) {
-  const blocks = xml.match(/<(item|entry)(?:\s[^>]*)?>[\s\S]*?<\/\1>/gi) || [];
   const items = [];
-  for (const b of blocks) {
-    const title = stripHtml(tag(b, ['title']));
+  for (const b of itemBlocks(String(xml))) {
+    const title = stripHtml(tag(b, ['title'])).slice(0, MAX_TITLE);
     const url = linkOf(b);
     if (!title || !url) continue;
     const rawShort = tag(b, ['description', 'summary']);
@@ -141,7 +225,7 @@ export function parseFeed(xml) {
     const dateStr = stripHtml(tag(b, ['pubDate', 'published', 'updated', 'dc:date']));
     const t = Date.parse(dateStr);
     const author = stripHtml(tag(b, ['dc:creator', 'author'])).replace(/\S+@\S+/g, '').replace(/https?:\S+/g, '').trim().slice(0, 80);
-    const categories = [...tagAll(b, 'category').map(stripHtml), ...(b.match(/<category\b[^>]*\/>/gi) || []).map((el) => attr(el, 'term') || attr(el, 'label'))]
+    const categories = [...tagAll(b, 'category').map(stripHtml), ...(b.match(/<category\b[^<>]*\/>/gi) || []).map((el) => attr(el, 'term') || attr(el, 'label'))]
       .map((c) => c.trim()).filter((c) => c && c.length <= 60).slice(0, 12);
     items.push({
       title, url, summary,

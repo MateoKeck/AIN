@@ -110,8 +110,11 @@ covered) still lives in the browser; syncing it across devices needs accounts, w
 | Need | How it works |
 | --- | --- |
 | Permissions | Only sources marked `authorized` in `src/sources.js` are fetched. After every ingest, library content from any source that is no longer authorized is deleted. |
-| Publisher removal | `npm run admin -- remove-publisher <group>` deletes stories that came only from that publisher, forces a rewrite of stories it contributed to, deletes their audio, blocks re-ingestion, and clears every assembled edition. |
-| Corrections | `npm run admin -- correct <id> "note" "new summary"` replaces the text, shows the note to readers, bumps the version and redoes the narration. |
+| Publisher removal | `npm run admin -- remove-publisher <group>` deletes stories that came only from that publisher, forces a rewrite of stories it contributed to, deletes their audio and cached pictures, drops any data story built on its figures, blocks re-ingestion, and clears every assembled edition. |
+| Story removal | `npm run admin -- remove-story <id>` takes one story down in every format at once and remembers it: the story's reports are still clustered on later refreshes, so a new report on the same event joins them and is dropped with them instead of starting the story again. The removal is forgotten after the retention period; `restore-story <id>` undoes it sooner. |
+| Corrections | `npm run admin -- correct <id> "note" "new summary"` replaces the text, shows the note to readers, bumps the version and redoes the narration. Key points drawn from the old text are no longer shown. A correction outranks later automatic rewrites and stays in force until `lift-correction <id>`. |
+| Honest labels | Only newsrooms count as independent reporting. An organization's own release in the same story is credited as the primary source, never as a second newsroom, and analysis pieces from several outlets stay labelled analysis. |
+| Feed outages | Reports already held from a feed that fails one refresh are kept (within that source's age limit), so a story is not relabelled or rewritten because one publisher's server was briefly down. |
 | Expiration | Stories are deleted 7 days after they were last seen in a feed; cached audio after 14 days (`LIBRARY` in `src/policy.js`). |
 | Cache invalidation | Assembled editions are keyed on the newsroom's last update, so any new ingest, correction or removal produces fresh editions. |
 

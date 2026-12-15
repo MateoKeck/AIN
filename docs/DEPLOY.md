@@ -66,6 +66,21 @@ ACCESS_CODE=choose-a-code DATA_DIR=/var/lib/aina PORT=3000 node src/server.js
 Put it behind a reverse proxy that terminates HTTPS (Caddy does this with no configuration beyond
 the domain name) and passes `X-Forwarded-Proto`, which the app uses to mark its cookies secure.
 
+## Behind a proxy or a host's load balancer: set `TRUST_PROXY=1`
+
+On Fly.io, Render, Railway, behind Caddy or nginx, or through a tunnel, every request reaches the
+app from the proxy's own address. Set `TRUST_PROXY=1` so the sign-in limiter counts wrong guesses
+per visitor (it reads the last `X-Forwarded-For` entry, the one your proxy added). Without it,
+all visitors share one allowance of eight wrong codes per 15 minutes. Leave it unset when the
+app is reached directly, because a visitor could then fake the header.
+
+The limiter also has a ceiling of 300 wrong codes per 15 minutes from all addresses together.
+That stops a distributed guessing run; the trade-off is that such a run can briefly block new
+sign-ins (people already signed in are unaffected). Choose a long access code.
+
+To withdraw access, change `ACCESS_CODE` (or `SESSION_SECRET`) and restart: every existing
+session ends.
+
 ## What it costs to run
 
 - **Hosting**: the smallest instance on any of the hosts above is enough for a private beta.

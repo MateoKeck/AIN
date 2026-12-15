@@ -9,6 +9,8 @@
 //   - corrections                : an editor's fix overrides generated text and is shown to readers
 //   - expiration                 : stories and their audio are deleted after a retention period
 //   - publisher removal          : one call removes a publisher's content everywhere
+//   - story removal              : a removed story stays removed (it is remembered, with its reports' addresses)
+import crypto from 'node:crypto';
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { DATA_DIR } from './paths.js';
@@ -23,10 +25,13 @@ const FILE = path.join(DATA_DIR, 'library.json');
 // Bump when the way stories are WRITTEN changes (new excerpting, new prompt). Stored text from an
 // older writer is redone once, quietly: the facts did not change, so readers see no "Updated" mark.
 export const WRITER_VERSION = 6;
-let db = { stories: {}, blocked: [] };
-try { const saved = JSON.parse(readFileSync(FILE, 'utf8')); db = { stories: saved.stories || {}, blocked: saved.blocked || [] }; } catch { /* first run */ }
+// removed: story id -> { at, urls } for stories an editor took down. Their reports are never clustered again.
+const shape = (saved = {}) => ({ stories: saved.stories || {}, blocked: saved.blocked || [], removed: saved.removed || {} });
+let db = shape();
+try { db = shape(JSON.parse(readFileSync(FILE, 'utf8'))); } catch { /* first run */ }
 
 const inflight = new Map();
+const turns = new Map(); // story id -> number of the newest write in progress
 let timer = null;
 function touch() { if (!timer) { timer = setTimeout(flushLibrary, 2000); timer.unref?.(); } }
 export function flushLibrary() {
@@ -43,11 +48,14 @@ process.once('exit', () => { if (timer) flushLibrary(); });
 // ---- what counts as "the facts changed" ----------------------------------------
 /** The facts a story's text was written from. Text is regenerated only when these change. */
 export function factsOf(c) {
+  const l = lead(c);
   return {
     status: c.status,
     independent: c.independent,
     conflicts: (c.conflicts || []).map((x) => `${x.unit}:${x.values.join('/')}`).join(','),
-    lead: lead(c).url,
+    lead: l.url,
+    // The words themselves: a publisher that revises its report in place (same address) is a change too.
+    text: crypto.createHash('sha1').update(`${l.title}\n${l.summary || ''}\n${l.body || ''}`.replace(/\s+/g, ' ')).digest('base64url').slice(0, 12),
     groups: [...new Set(c.articles.map((a) => a.sourceGroup))].sort(),
   };
 }
@@ -58,13 +66,16 @@ function changeReason(before, after) {
   if (before.independent !== after.independent) return `Now reported by ${after.independent} independent ${after.independent === 1 ? 'source' : 'sources'} (was ${before.independent})`;
   if (before.conflicts !== after.conflicts) return after.conflicts ? 'Sources now disagree on key figures' : 'Sources now agree on key figures';
   if (before.groups.join() !== after.groups.join()) return 'Sources changed';
+  if (before.lead === after.lead) return 'The lead report was revised by its publisher';
   return 'Lead report changed';
 }
 
 function present(r) {
   const fix = r.correction?.fields || {};
+  // Key points and the "excerpt of" credit were drawn from the text that was corrected: they go with it.
+  const retold = fix.summary || fix.article ? { takeaways: [], excerptOf: null } : null;
   return {
-    ...r.body, ...fix,
+    ...r.body, ...fix, ...retold,
     version: r.version, firstSeenAt: r.firstSeenAt, updatedAt: r.body.generatedAt, tags: r.tags,
     history: r.history.slice(-3),
     correction: r.correction ? { at: r.correction.at, note: r.correction.note } : null,
@@ -90,9 +101,16 @@ export function bodyFor(c, generate, now = Date.now()) {
   const key = c.id + '|' + material;
   if (inflight.has(key)) { meter.cache('story', true); return inflight.get(key); }
   meter.cache('story', false);
+  const turn = (turns.get(c.id) || 0) + 1;
+  turns.set(c.id, turn);
   const p = generate().then((body) => {
+    // A newer write for this story began while this one was running (its facts moved again):
+    // the newer one decides what is stored, so an older answer can never overwrite it.
+    if (turns.get(c.id) !== turn && r.body) return present(r);
     // Same facts, new text (writer upgrade or an AI retry): not a new version of the story.
-    const sameFacts = r.material === material && r.version > 0;
+    // Records written before the text itself was tracked compare on everything else.
+    const rest = (f) => JSON.stringify({ ...f, text: undefined });
+    const sameFacts = r.version > 0 && (r.material === material || (r.facts && r.facts.text === undefined && rest(r.facts) === rest(facts)));
     const reason = sameFacts ? null : changeReason(r.facts, facts);
     if (!sameFacts) r.version++;
     r.facts = facts;
@@ -105,7 +123,7 @@ export function bodyFor(c, generate, now = Date.now()) {
     meter.generated(c.id);
     touch();
     return present(r);
-  }).finally(() => inflight.delete(key));
+  }).finally(() => { inflight.delete(key); if (turns.get(c.id) === turn) turns.delete(c.id); });
   inflight.set(key, p);
   return p;
 }
@@ -120,12 +138,14 @@ export function narrationFor(story, generate) {
   const textAt = r.body?.generatedAt || 0;
   const usable = n && n.version === r.version && (n.textAt ?? textAt) === textAt && (n.generatedBy === 'claude' || !llmEnabled() || Date.now() - n.generatedAt < LIBRARY.retryFailedAfterMs);
   if (usable) { meter.cache('narration', true); return Promise.resolve(n.text); }
-  const key = 'n|' + story.id + '|' + r.version + '|' + textAt;
+  const version = r.version;
+  const key = 'n|' + story.id + '|' + version + '|' + textAt;
   if (inflight.has(key)) { meter.cache('narration', true); return inflight.get(key); }
   meter.cache('narration', false);
   const p = generate().then((out) => {
     // If the text was rewritten while this script was being written, the script is for the old text: don't keep it.
-    if ((r.body?.generatedAt || 0) === textAt) { r.narration = { text: out.text, generatedBy: out.generatedBy, version: r.version, textAt, generatedAt: Date.now() }; touch(); }
+    // The same goes for a correction made meanwhile (it raises the version): the script must be redone from the corrected text.
+    if ((r.body?.generatedAt || 0) === textAt && r.version === version) { r.narration = { text: out.text, generatedBy: out.generatedBy, version, textAt, generatedAt: Date.now() }; touch(); }
     return out.text;
   }).finally(() => inflight.delete(key));
   inflight.set(key, p);
@@ -152,10 +172,25 @@ function drop(id) {
   return r.audio.length;
 }
 
-/** An editor's correction. The fixed text replaces the generated text and readers see the note. */
-export function correctStory(id, { headline, summary, article, note }) {
+/**
+ * An editor's correction. The fixed text replaces the generated text and readers see the note.
+ * It stays in force through later automatic rewrites (a person's fix outranks the machine) until
+ * an editor lifts it with { clear: true }.
+ */
+export function correctStory(id, { headline, summary, article, note, clear } = {}) {
   const r = db.stories[id];
   if (!r || !r.body) return null;
+  if (clear) {
+    if (!r.correction) return present(r);
+    r.correction = null;
+    r.version++;
+    r.history = [...r.history, { version: r.version, at: Date.now(), reason: 'An editor lifted the correction; the newsroom text is shown again' }].slice(-LIBRARY.historyKept);
+    r.narration = null;
+    r.audio.forEach(deleteAudio);
+    r.audio = [];
+    flushLibrary();
+    return present(r);
+  }
   const fields = Object.fromEntries(Object.entries({ headline, summary, article }).filter(([, v]) => typeof v === 'string' && v.trim()).map(([k, v]) => [k, v.trim()]));
   if (fields.summary && !fields.article) fields.article = fields.summary;
   r.correction = { at: Date.now(), note: String(note || 'This story has been corrected.').slice(0, 400), fields };
@@ -168,9 +203,26 @@ export function correctStory(id, { headline, summary, article, note }) {
   return present(r);
 }
 
-export function removeStory(id) {
-  const had = !!db.stories[id];
+/**
+ * Take one story down for good. The library copy and its audio go at once, and the story is
+ * remembered as removed (with the addresses of its reports) so the next refresh cannot bring it
+ * back under the same or a new id. `exists` says the story is live even if never written here.
+ */
+export function removeStory(id, { urls = [], exists = false, now = Date.now() } = {}) {
+  const had = !!db.stories[id] || exists || urls.length > 0;
   drop(id);
+  if (had) db.removed[id] = { at: now, urls: [...new Set(urls)].slice(0, 60) };
+  flushLibrary();
+  return had;
+}
+export const isRemoved = (id) => Object.hasOwn(db.removed, id);
+/** Addresses of every report that belonged to a removed story. */
+export const removedUrls = () => new Set(Object.values(db.removed).flatMap((x) => x.urls || []));
+export const removedStories = () => Object.entries(db.removed).map(([id, x]) => ({ id, at: x.at, reports: (x.urls || []).length }));
+/** Undo a removal: the story may appear again from the next refresh. */
+export function restoreStory(id) {
+  const had = isRemoved(id);
+  delete db.removed[id];
   flushLibrary();
   return had;
 }
@@ -203,6 +255,8 @@ export function maintain({ allowedGroups, now = Date.now() } = {}) {
   }
   const cutoff = now - LIBRARY.retentionDays * 86400000;
   for (const r of Object.values(db.stories)) if (r.lastSeenAt < cutoff) { drop(r.id); expired++; }
+  // A removal is remembered for as long as a story could still be in any feed, then forgotten.
+  for (const [id, x] of Object.entries(db.removed)) if (x.at < cutoff) { delete db.removed[id]; expired++; }
   const ids = Object.keys(db.stories);
   if (ids.length > LIBRARY.maxStories) ids.sort((a, b) => db.stories[a].lastSeenAt - db.stories[b].lastSeenAt).slice(0, ids.length - LIBRARY.maxStories).forEach((id) => { drop(id); expired++; });
   const audioDeleted = pruneAudio(LIBRARY.audioRetentionDays * 86400000, now);
@@ -221,6 +275,7 @@ export function libraryStats() {
     corrected: all.filter((r) => r.correction).length,
     impressions: all.reduce((s, r) => s + (r.impressions || 0), 0),
     blockedPublishers: db.blocked,
+    removedStories: Object.keys(db.removed).length,
   };
 }
 export function listStories() {
@@ -229,5 +284,5 @@ export function listStories() {
 }
 
 /** Test helper. */
-export function resetLibrary() { db = { stories: {}, blocked: [] }; inflight.clear(); }
-export function reloadLibraryFromDisk() { flushLibrary(); const saved = JSON.parse(readFileSync(FILE, 'utf8')); db = { stories: saved.stories || {}, blocked: saved.blocked || [] }; inflight.clear(); }
+export function resetLibrary() { db = shape(); inflight.clear(); turns.clear(); }
+export function reloadLibraryFromDisk() { flushLibrary(); db = shape(JSON.parse(readFileSync(FILE, 'utf8'))); inflight.clear(); turns.clear(); }

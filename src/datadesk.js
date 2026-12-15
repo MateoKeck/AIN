@@ -74,7 +74,8 @@ export function parseQuakes(geojson) {
   const d = typeof geojson === 'string' ? JSON.parse(geojson) : geojson;
   return (d.features || []).map((f) => {
     const p = f.properties || {}; const [lon, lat, depth] = f.geometry?.coordinates || [];
-    return { id: f.id, mag: Number(p.mag), place: String(p.place || '').slice(0, 120), t: Number(p.time), lat: Number(lat), lon: Number(lon), depth: Number(depth) || 0, url: /^https:\/\/earthquake\.usgs\.gov\//.test(p.url || '') ? p.url : DATA_SOURCES.usgs.page, tsunami: !!p.tsunami, alert: p.alert || null };
+    return { id: f.id, mag: p.mag == null ? NaN : Number(p.mag), // a quake with no magnitude yet is not a magnitude-zero quake
+       place: String(p.place || '').slice(0, 120), t: Number(p.time), lat: Number(lat), lon: Number(lon), depth: Number(depth) || 0, url: /^https:\/\/earthquake\.usgs\.gov\//.test(p.url || '') ? p.url : DATA_SOURCES.usgs.page, tsunami: !!p.tsunami, alert: p.alert || null };
   }).filter((q) => Number.isFinite(q.mag) && Number.isFinite(q.lat) && Number.isFinite(q.lon) && Number.isFinite(q.t))
     .sort((a, b) => b.mag - a.mag);
 }
@@ -212,15 +213,19 @@ const compass = (d) => ({ N: 'north', S: 'south', E: 'east', W: 'west', NE: 'nor
 const state = { stories: [], updatedAt: 0, report: [], refreshing: null };
 const MIN_REFRESH_MS = 20 * 60 * 1000;
 
-export async function refreshData({ now = Date.now(), force = false, blocked = () => false } = {}) {
+export async function refreshData({ now = Date.now(), force = false, blocked = () => false, removed = () => false } = {}) {
   if (state.refreshing) return state.refreshing;
   if (!force && now - state.updatedAt < MIN_REFRESH_MS) return state.stories;
   state.refreshing = (async () => {
     const year = new Date(now).getUTCFullYear();
     const want = {
       treasury: !blocked(DATA_SOURCES.treasury.group) && (async () => {
-        let rows = parseTreasuryCsv(await get(DATA_SOURCES.treasury.url(year)));
-        if (rows.length < 30) { try { rows = [...parseTreasuryCsv(await get(DATA_SOURCES.treasury.url(year - 1))), ...rows]; } catch { /* early January: last year optional */ } }
+        // In the first days of January this year's file can be missing or empty: last year's carries the chart.
+        let rows = [];
+        let failure = null;
+        try { rows = parseTreasuryCsv(await get(DATA_SOURCES.treasury.url(year))); } catch (e) { failure = e; }
+        if (rows.length < 30) { try { rows = [...parseTreasuryCsv(await get(DATA_SOURCES.treasury.url(year - 1))), ...rows]; } catch (e) { failure ||= e; } }
+        if (!rows.length) throw failure || new Error('no rows');
         return rows;
       })(),
       ecb: !blocked(DATA_SOURCES.ecb.group) && get(DATA_SOURCES.ecb.url()).then(parseEcbXml),
@@ -231,7 +236,8 @@ export async function refreshData({ now = Date.now(), force = false, blocked = (
     const settled = await Promise.allSettled(keys.map((k) => want[k] || Promise.reject(new Error('removed by an editor'))));
     const got = {};
     state.report = keys.map((k, i) => { const r = settled[i]; if (r.status === 'fulfilled') got[k] = r.value; return { id: 'data-' + k, ok: r.status === 'fulfilled', ...(r.status === 'fulfilled' ? { kept: r.value.length } : { error: String(r.reason?.message || r.reason) }) }; });
-    const stories = [marketsStory({ treasury: got.treasury, ecb: got.ecb }), quakesStory({ all: got.quakesAll, significant: got.quakesSig }, now)].filter(Boolean);
+    const stories = [marketsStory({ treasury: got.treasury, ecb: got.ecb }), quakesStory({ all: got.quakesAll, significant: got.quakesSig }, now)].filter(Boolean)
+      .filter((s) => !removed(s.id)); // a data story an editor took down stays down
     // If everything failed, keep the last good set rather than dropping the data briefing.
     if (stories.length || !state.stories.length) state.stories = stories;
     state.updatedAt = now;
@@ -241,6 +247,24 @@ export async function refreshData({ now = Date.now(), force = false, blocked = (
 }
 
 export const dataState = () => state;
+
+/** Take one data story out of the live set (an editor removed it). */
+export function dropDataStory(id) {
+  const before = state.stories.length;
+  state.stories = state.stories.filter((s) => s.id !== id);
+  if (state.stories.length !== before) state.updatedAt = Math.max(Date.now(), state.updatedAt + 1);
+  return before - state.stories.length;
+}
+
+/** Take out every data story that uses a publisher's figures (publisher-level removal). It is rebuilt without them at the next refresh. */
+export function dropDataGroup(group) {
+  const names = new Set(Object.values(DATA_SOURCES).filter((d) => d.group === group).map((d) => d.name));
+  if (!names.size) return 0;
+  const before = state.stories.length;
+  state.stories = state.stories.filter((s) => !s.citations.some((c) => names.has(c.source)));
+  if (state.stories.length !== before) state.updatedAt = Math.max(Date.now(), state.updatedAt + 1);
+  return before - state.stories.length;
+}
 /** Test helper. */
 export function setDataStories(stories) { state.stories = stories; state.updatedAt = Date.now(); }
 

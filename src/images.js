@@ -6,7 +6,7 @@ import crypto from 'node:crypto';
 import dns from 'node:dns/promises';
 import http from 'node:http';
 import https from 'node:https';
-import { readdirSync, statSync, unlinkSync } from 'node:fs';
+import { readdirSync, readFileSync, statSync, unlinkSync } from 'node:fs';
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import net from 'node:net';
 import path from 'node:path';
@@ -20,7 +20,13 @@ const MAX_BYTES = 6 * 1024 * 1024;
 const MAX_KNOWN = 4000;
 const TYPES = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/gif': 'gif', 'image/avif': 'avif' };
 const MIME = Object.fromEntries(Object.entries(TYPES).map(([m, e]) => [e, m]));
-const known = new Map();    // id -> origin url
+const known = new Map();    // id -> { url, group }
+// Which publisher each cached picture came from, kept on disk so a publisher's pictures can be
+// deleted with it even after a restart.
+const OWNERS = path.join(DIR, 'owners.json');
+let owners = {};
+try { owners = JSON.parse(readFileSync(OWNERS, 'utf8')); } catch { /* none yet */ }
+const saveOwners = () => writeFile(OWNERS + '.tmp', JSON.stringify(owners)).then(() => rename(OWNERS + '.tmp', OWNERS)).catch(() => {});
 const inflight = new Map();
 const failed = new Map();   // id -> time of last failure (don't hammer a broken image)
 const limit = limiter(4);
@@ -34,6 +40,7 @@ export function isPublicUrl(raw) {
     if (u.protocol !== 'https:' && u.protocol !== 'http:') return false;
     const host = u.hostname.toLowerCase();
     if (!host.includes('.') || net.isIP(host.replace(/^\[|\]$/g, '')) || host.endsWith('.local') || host.endsWith('.internal') || host === 'localhost') return false;
+    if (u.port && u.port !== '80' && u.port !== '443') return false; // pictures live on ordinary web ports; anything else is a probe
     return !u.username && !u.password;
   } catch { return false; }
 }
@@ -43,7 +50,7 @@ export function registerImage(image) {
   if (!image?.url || !isPublicUrl(image.url)) return null;
   const id = imageId(image.url);
   known.delete(id);
-  known.set(id, image.url);
+  known.set(id, { url: image.url, group: image.group || null });
   if (known.size > MAX_KNOWN) known.delete(known.keys().next().value);
   return { id, url: `/api/image/${id}`, alt: image.alt || '', credit: image.credit || '', license: image.license || null };
 }
@@ -58,23 +65,31 @@ function sniff(buf) {
   return null;
 }
 
+const TIMEOUT_MS = 15000; // for the whole fetch: name lookup, every redirect, headers and body together
+
 // Addresses a feed must never be able to make this server contact: loopback, private networks,
 // link-local (cloud metadata lives there), carrier NAT, multicast, documentation ranges.
 const BLOCKED = new net.BlockList();
 for (const [a, n] of [['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10], ['127.0.0.0', 8], ['169.254.0.0', 16], ['172.16.0.0', 12], ['192.0.0.0', 24], ['192.0.2.0', 24], ['192.168.0.0', 16], ['198.18.0.0', 15], ['198.51.100.0', 24], ['203.0.113.0', 24], ['224.0.0.0', 4], ['240.0.0.0', 4]]) BLOCKED.addSubnet(a, n, 'ipv4');
 // (IPv4-mapped IPv6 addresses are checked against the IPv4 rules above by BlockList itself.)
-for (const [a, n] of [['::', 127], ['64:ff9b::', 96], ['2001:db8::', 32], ['fc00::', 7], ['fe80::', 10], ['ff00::', 8]]) BLOCKED.addSubnet(a, n, 'ipv6');
+// Also every IPv6 form that carries or tunnels an IPv4 address (IPv4-compatible, NAT64, 6to4, Teredo),
+// since the address inside could be a private one.
+for (const [a, n] of [['::', 96], ['64:ff9b::', 96], ['64:ff9b:1::', 48], ['2001::', 32], ['2001:db8::', 32], ['2002::', 16], ['fc00::', 7], ['fe80::', 10], ['fec0::', 10], ['ff00::', 8]]) BLOCKED.addSubnet(a, n, 'ipv6');
+BLOCKED.addSubnet('192.88.99.0', 24, 'ipv4'); // 6to4 relay anycast
 export const isBlockedAddress = (address, family) => BLOCKED.check(address, family === 6 || family === 'ipv6' ? 'ipv6' : 'ipv4');
 
 /** Resolve a hostname and refuse it unless EVERY address it resolves to is a public one. */
-async function resolvePublic(hostname, lookup = dns.lookup) {
-  const addrs = await lookup(hostname, { all: true });
+async function resolvePublic(hostname, lookup = dns.lookup, deadline = Date.now() + TIMEOUT_MS) {
+  let timer;
+  const addrs = await Promise.race([
+    lookup(hostname, { all: true }),
+    new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('timed out')), Math.max(1, deadline - Date.now())); }),
+  ]).finally(() => clearTimeout(timer));
   if (!addrs.length || addrs.some((a) => isBlockedAddress(a.address, a.family))) throw new Error('address not allowed');
   return addrs[0];
 }
 
 const REDIRECTS = new Set([301, 302, 303, 307, 308]);
-const TIMEOUT_MS = 15000;
 
 /**
  * Fetch an image without trusting the URL: the name is resolved and checked first, the request
@@ -84,12 +99,15 @@ const TIMEOUT_MS = 15000;
 export async function fetchPublic(url, { hops = 0, lookup, deadline = Date.now() + TIMEOUT_MS } = {}) {
   if (!isPublicUrl(url)) throw new Error('address not allowed');
   const u = new URL(url);
-  const addr = await resolvePublic(u.hostname, lookup);
+  if (Date.now() >= deadline) throw new Error('timed out');
+  const addr = await resolvePublic(u.hostname, lookup, deadline);
   const pinned = (_host, opts, cb) => (opts?.all ? cb(null, [{ address: addr.address, family: addr.family }]) : cb(null, addr.address, addr.family));
   const res = await new Promise((resolve, reject) => {
-    const req = (u.protocol === 'https:' ? https : http).get(u, { lookup: pinned, timeout: TIMEOUT_MS, headers: { 'user-agent': USER_AGENT, accept: 'image/avif,image/webp,image/png,image/jpeg,image/*;q=0.8' } }, resolve);
+    const req = (u.protocol === 'https:' ? https : http).get(u, { lookup: pinned, timeout: TIMEOUT_MS, headers: { 'user-agent': USER_AGENT, accept: 'image/avif,image/webp,image/png,image/jpeg,image/*;q=0.8' } }, (r) => { clearTimeout(timer); resolve(r); });
+    // The socket timeout only notices silence. A server that trickles bytes forever is cut off by the overall deadline.
+    const timer = setTimeout(() => req.destroy(new Error('timed out')), Math.max(1, deadline - Date.now()));
     req.on('timeout', () => req.destroy(new Error('timed out')));
-    req.on('error', reject);
+    req.on('error', (e) => { clearTimeout(timer); reject(e); });
   });
   if (REDIRECTS.has(res.statusCode) && res.headers.location) {
     res.resume();
@@ -111,7 +129,7 @@ export async function fetchPublic(url, { hops = 0, lookup, deadline = Date.now()
   } finally { clearTimeout(timer); }
 }
 
-async function download(id, url) {
+async function download(id, { url, group }) {
   const buf = await fetchPublic(url);
   const type = sniff(buf); // trust the bytes, not the header
   if (!type) throw new Error('not an image');
@@ -119,6 +137,7 @@ async function download(id, url) {
   const file = path.join(DIR, `${id}.${TYPES[type]}`);
   await writeFile(file + '.tmp', buf);
   await rename(file + '.tmp', file);
+  if (group) { owners[id] = group; saveOwners(); }
   return { buf, type };
 }
 
@@ -128,17 +147,37 @@ export async function imageFor(id) {
   for (const ext of Object.keys(MIME)) {
     try { const buf = await readFile(path.join(DIR, `${id}.${ext}`)); meter.cache('image', true); return { buf, type: MIME[ext] }; } catch { /* next */ }
   }
-  const url = known.get(id);
-  if (!url || Date.now() - (failed.get(id) || 0) < 10 * 60 * 1000) return null;
+  const entry = known.get(id);
+  if (!entry || Date.now() - (failed.get(id) || 0) < 10 * 60 * 1000) return null;
   if (inflight.has(id)) return inflight.get(id);
   meter.cache('image', false);
-  const job = limit(() => download(id, url)).catch((e) => { failed.set(id, Date.now()); if (failed.size > 2000) failed.clear(); console.warn(`[images] ${id}: ${e.message}`); return null; }).finally(() => inflight.delete(id));
+  const job = limit(() => download(id, entry)).catch((e) => { failed.set(id, Date.now()); if (failed.size > 2000) failed.clear(); console.warn(`[images] ${id}: ${e.message}`); return null; }).finally(() => inflight.delete(id));
   inflight.set(id, job);
   return job;
 }
 
 export function pruneImages(maxAgeMs, now = Date.now()) {
   let n = 0;
-  try { for (const f of readdirSync(DIR)) { const p = path.join(DIR, f); if (now - statSync(p).mtimeMs > maxAgeMs) { unlinkSync(p); n++; } } } catch { /* none yet */ }
+  try {
+    for (const f of readdirSync(DIR)) {
+      if (f.startsWith('owners.json')) continue;
+      const p = path.join(DIR, f);
+      if (now - statSync(p).mtimeMs > maxAgeMs) { unlinkSync(p); delete owners[f.split('.')[0]]; n++; }
+    }
+  } catch { /* none yet */ }
+  if (n) saveOwners();
+  return n;
+}
+
+/** Publisher-level removal: forget and delete every picture that came from this publisher. */
+export function dropImagesOf(group) {
+  const ids = new Set(Object.entries(owners).filter(([, g]) => g === group).map(([id]) => id));
+  for (const [id, entry] of known) if (entry.group === group) { ids.add(id); known.delete(id); }
+  let n = 0;
+  for (const id of ids) {
+    delete owners[id];
+    for (const ext of Object.keys(MIME)) { try { unlinkSync(path.join(DIR, `${id}.${ext}`)); n++; } catch { /* not cached */ } }
+  }
+  if (ids.size) saveOwners();
   return n;
 }

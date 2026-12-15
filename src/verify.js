@@ -28,8 +28,9 @@ export function originOf(a) {
 }
 
 const UNIT_ALIASES = { dead: 'deaths', deaths: 'deaths', death: 'deaths', killed: 'deaths', injured: 'injured', missing: 'missing', casualties: 'casualties', people: 'people', percent: '%', '%': '%', million: 'million', billion: 'billion', points: 'points', votes: 'votes' };
-const FIGURE_RE = /(\d[\d,]*(?:\.\d+)?)\s*(%|percent|million|billion|dead|deaths?|killed|injured|missing|casualties|points|votes)\b/gi;
-const NUMBER_FIRST_UNIT = /(?:kill(?:s|ed|ing)|injur(?:es|ed|ing))\s+(?:at least\s+|about\s+|more than\s+)?(\d[\d,]*)/gi;
+// Digit runs are bounded so a pathological string of digits cannot make matching slow.
+const FIGURE_RE = /(?<![\d,])(\d[\d,]{0,17}(?:\.\d{1,6})?)\s{0,3}(%|percent|million|billion|dead|deaths?|killed|injured|missing|casualties|points|votes)\b/gi;
+const NUMBER_FIRST_UNIT = /(?:kill(?:s|ed|ing)|injur(?:es|ed|ing))\s+(?:at least\s+|about\s+|more than\s+)?(\d[\d,]{0,17})/gi;
 
 export function figuresOf(text) {
   const out = []; // [unit, number]
@@ -90,8 +91,20 @@ export function assess(cluster, now = Date.now()) {
     const cur = origins.get(o);
     if (cur === undefined || a.tier < cur) origins.set(o, a.tier);
   }
-  const independent = origins.size;
-  const bestTier = Math.min(...origins.values());
+  // An organization's own release is not a newsroom confirming it. When newsrooms have reported
+  // the story, only they count as independent reporting (and set the reputation of the best
+  // source); a release in the same cluster still counts as a primary-source anchor below.
+  const direct = arts.every((a) => a.kind === 'official');
+  const newsrooms = new Map(); // origin -> best tier, newsroom reports only
+  for (const a of arts) {
+    if (a.kind === 'official') continue;
+    const o = originOf(a);
+    const cur = newsrooms.get(o);
+    if (cur === undefined || a.tier < cur) newsrooms.set(o, a.tier);
+  }
+  const counted = direct ? origins : newsrooms;
+  const independent = counted.size;
+  const bestTier = Math.min(...counted.values());
 
   // Primary-source anchoring and attribution quality, per distinct origin.
   const anchoredOrigins = new Set();
@@ -101,8 +114,8 @@ export function assess(cluster, now = Date.now()) {
     if (a.kind === 'official' || PRIMARY_ANCHORS.some((re) => re.test(textOf(a)))) anchoredOrigins.add(o);
     if (ANONYMOUS_MARKERS.test(textOf(a))) anonOrigins.add(o);
   }
-  const primaryAnchor = anchoredOrigins.size / independent;
-  const anonymousRatio = anonOrigins.size / independent;
+  const primaryAnchor = anchoredOrigins.size / origins.size;
+  const anonymousRatio = anonOrigins.size / origins.size;
   const conflicts = figureConflicts(arts);
 
   // Relevance parameters.
@@ -158,12 +171,15 @@ export function assess(cluster, now = Date.now()) {
     add('Attribution is on the record', false, `${Math.round(anonymousRatio * 100)}% of sources rely on unnamed or hedged attribution`, false, UNNAMED);
   }
 
+  // A release sitting alongside newsroom reports is worth saying so: it is the primary source, not a second newsroom.
+  const releases = [...new Set(arts.filter((a) => a.kind === 'official').map((a) => a.source))];
+  if (!direct && releases.length) checks.push({ name: 'Primary source', pass: true, info: true, major: false, detail: 'the organization’s own release is among the sources', reader: `Includes the original statement from ${releases.join(' and ')}` });
+
   // confirmed = every check passes; developing = reputable but failed a check; else excluded.
   let status = checks.every((c) => c.pass) ? 'confirmed' : bestTier <= std.minBestTier ? 'developing' : 'excluded';
 
   // Direct-from-source stories (an agency's or organization's own release) are neither
   // "confirmed by newsrooms" nor "unverified reporting": they get their own honest label.
-  const direct = arts.every((a) => a.kind === 'official');
   if (direct) {
     const names = [...new Set(arts.map((a) => a.source))].join(' and ');
     const what = { government: 'a government body', advocacy: 'an advocacy organization presenting its own position', research: 'a research organization', journal: 'a peer-reviewed journal (the study’s own summary)' }[arts[0].orgType] || 'the organization itself';
@@ -180,14 +196,17 @@ export function assess(cluster, now = Date.now()) {
   // A feature, explainer or opinion piece from one newsroom is not "unverified breaking news":
   // it is that outlet's own analysis, and is labeled as such. It never leads the front page
   // and is never treated as a major story awaiting confirmation.
-  const analysis = !direct && independent === 1 && status !== 'excluded' && arts.every((a) => isAnalysis(a));
+  // Two outlets' features on one subject are still features: they do not confirm each other.
+  const analysis = !direct && status !== 'excluded' && arts.every((a) => isAnalysis(a));
   if (analysis) {
-    const name = arts[0].source;
+    const outlets = [...new Set(arts.map((a) => a.source))];
+    const name = outlets.length > 2 ? `${outlets.slice(0, -1).join(', ')} and ${outlets.at(-1)}` : outlets.join(' and ');
+    const one = outlets.length === 1;
     status = 'analysis';
     checks.length = 0;
     checks.push(
-      { name: 'Analysis', pass: true, major: false, detail: 'feature / explainer / opinion from a single newsroom', reader: `A feature or analysis piece from ${name}` },
-      { name: 'Independent reporting', pass: false, info: true, major: false, detail: 'one outlet’s own reporting and perspective', reader: 'It reflects that newsroom’s own reporting and perspective, not a consensus of sources' },
+      { name: 'Analysis', pass: true, major: false, detail: one ? 'feature / explainer / opinion from a single newsroom' : 'features / explainers / opinion, not news reports', reader: one ? `A feature or analysis piece from ${name}` : `Features or analysis pieces from ${name}` },
+      { name: 'Independent reporting', pass: false, info: true, major: false, detail: one ? 'one outlet’s own reporting and perspective' : 'each outlet’s own perspective; analysis does not confirm analysis', reader: one ? 'It reflects that newsroom’s own reporting and perspective, not a consensus of sources' : 'They reflect those newsrooms’ own perspectives, not confirmed news reporting' },
     );
   }
 

@@ -4,10 +4,12 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 
 process.env.ACCESS_CODE = 'correct-horse'; // must be set before the server modules load
+process.env.TRUST_PROXY = '1';             // these tests play the part of our own reverse proxy, which adds X-Forwarded-For
 const { SOURCES } = await import('../src/sources.js');
 const { toArticle } = await import('../src/ingest.js');
 const { setArticles } = await import('../src/pipeline.js');
-const { start, server } = await import('../src/server.js');
+const { start, server, clientIp, encodingFor } = await import('../src/server.js');
+const { allowAttempt, clearAttempts, resetAttempts, trackedAddresses } = await import('../src/auth.js');
 const { sampleArticles } = await import('./fixtures/stories.js');
 
 const now = Date.now();
@@ -37,9 +39,11 @@ test('wrong codes are rejected and rate limited; the right code signs in', async
   assert.equal((await post('/api/login', { code: 'nope' })).status, 401);
   assert.equal((await post('/api/login', {})).status, 401);
   let last = 0;
-  for (let i = 0; i < 10; i++) last = (await post('/api/login', { code: 'guess' + i }, { 'x-forwarded-for': '203.0.113.9' })).status;
-  assert.equal(last, 429, 'repeated guesses from one address are locked out');
-  const ok = await post('/api/login', { code: 'correct-horse' });
+  // The guesser also claims a different address each time; only the entry our proxy appended (the last) counts.
+  for (let i = 0; i < 10; i++) last = (await post('/api/login', { code: 'guess' + i }, { 'x-forwarded-for': `10.9.8.${i}, 203.0.113.9` })).status;
+  assert.equal(last, 429, 'repeated guesses from one address are locked out, whatever address they claim');
+  assert.equal((await post('/api/login', { code: 'correct-horse' }, { 'x-forwarded-for': '203.0.113.9' })).status, 429, 'a locked-out address stays locked out');
+  const ok = await post('/api/login', { code: 'correct-horse' }, { 'x-forwarded-for': '198.51.100.7' });
   assert.equal(ok.status, 200);
   const set = ok.headers.get('set-cookie');
   assert.match(set, /HttpOnly/);
@@ -47,6 +51,64 @@ test('wrong codes are rejected and rate limited; the right code signs in', async
   cookie = set.split(';')[0];
   assert.equal((await get('/', { headers: { cookie: cookie + 'x' } })).status, 302, 'a tampered session is refused');
   assert.equal((await get('/')).status, 200);
+});
+
+test('the sign-in limiter cannot be dodged with a made-up address, and never grows without limit', () => {
+  const req = (remoteAddress, forwarded) => ({ socket: { remoteAddress }, headers: forwarded ? { 'x-forwarded-for': forwarded } : {} });
+  // Not behind a proxy: the header is whatever the client typed, so it is ignored.
+  assert.equal(clientIp(req('198.51.100.20', '1.2.3.4'), false), '198.51.100.20');
+  assert.equal(clientIp(req('::ffff:198.51.100.20'), false), '198.51.100.20');
+  // Behind our proxy: the last entry is the one the proxy saw; earlier ones are the client's own claims.
+  assert.equal(clientIp(req('127.0.0.1', '1.2.3.4, 198.51.100.21'), true), '198.51.100.21');
+  // One IPv6 subscriber holds a whole /64 and could otherwise use a new address for every guess.
+  assert.equal(clientIp(req('2001:db8:aa:bb:1:2:3:4'), false), clientIp(req('2001:db8:aa:bb:ffff::9'), false));
+  assert.notEqual(clientIp(req('2001:db8:aa:bb::1'), false), clientIp(req('2001:db8:aa:cc::1'), false));
+
+  resetAttempts();
+  const t = 1_000_000;
+  for (let i = 0; i < 8; i++) assert.equal(allowAttempt('a', t), true);
+  assert.equal(allowAttempt('a', t), false, 'ninth guess in the window is refused');
+  assert.equal(allowAttempt('a', t + 16 * 60 * 1000), true, 'and allowed again once the window has passed');
+  // A flood from many addresses: each gets its own small allowance, but together they hit a shared ceiling.
+  resetAttempts();
+  let allowed = 0;
+  for (let i = 0; i < 20000; i++) if (allowAttempt('flood-' + i, t)) allowed++;
+  assert.ok(allowed <= 300, `shared ceiling held (${allowed} allowed)`);
+  assert.ok(trackedAddresses() <= 5000, `table stayed bounded (${trackedAddresses()})`);
+  // A correct sign-in gives its own guesses back to the shared allowance.
+  resetAttempts();
+  for (let i = 0; i < 5; i++) allowAttempt('typo', t);
+  clearAttempts('typo');
+  let again = 0;
+  for (let i = 0; i < 400; i++) if (allowAttempt('other-' + i, t)) again++;
+  assert.equal(again, 300);
+  resetAttempts();
+});
+
+test('compression follows what the browser says it accepts', () => {
+  assert.equal(encodingFor('gzip, deflate, br'), 'br');
+  assert.equal(encodingFor('gzip, deflate'), 'gzip');
+  assert.equal(encodingFor('br;q=0, gzip'), 'gzip', 'q=0 means "not this one"');
+  assert.equal(encodingFor('br;q=0, gzip;q=0'), null);
+  assert.equal(encodingFor('*'), 'br');
+  assert.equal(encodingFor('identity'), null);
+  assert.equal(encodingFor(''), null);
+});
+
+test('requests that are not a path on this server get a plain refusal', async () => {
+  const http = (await import('node:http')).default;
+  const raw = (target) => new Promise((resolve, reject) => {
+    const req = http.request({ host: '127.0.0.1', port, path: target, method: 'GET', headers: { cookie } }, (res) => { res.resume(); res.on('end', () => resolve(res.statusCode)); });
+    req.on('error', reject);
+    req.end();
+  });
+  assert.equal(await raw('//'), 400);
+  assert.equal(await raw('//example.com/app.js'), 400);
+  assert.equal(await raw('http://example.com/'), 400);
+  assert.equal(await raw('/%E0%A4%A'), 400, 'a broken escape sequence');
+  assert.equal(await raw('/../package.json'), 404, 'nothing outside the public folder');
+  assert.equal(await raw('/..%2Fpackage.json'), 404, 'nor with the slash escaped');
+  assert.equal(await raw('/%2e%2e/%2e%2e/etc/passwd'), 404);
 });
 
 test('security headers and method limits', async () => {
@@ -88,6 +150,11 @@ test('text is compressed when the browser asks, and an unchanged file is not sen
   assert.equal(gz.headers['content-encoding'], 'gzip');
   assert.ok(gz.body.length < plain.body.length / 2, 'the stylesheet shrinks by more than half');
   assert.ok(gunzipSync(gz.body).equals(plain.body));
+
+  const notBr = await raw('/styles.css', { 'accept-encoding': 'br;q=0, gzip' });
+  assert.equal(notBr.headers['content-encoding'], 'gzip', 'a browser that rules brotli out is not sent brotli');
+  const gzAgain = await raw('/styles.css', { 'accept-encoding': 'gzip' });
+  assert.ok(gzAgain.body.equals(gz.body), 'the compressed copy is reused');
 
   const br = await raw('/api/edition', { 'accept-encoding': 'gzip, deflate, br' });
   assert.equal(br.headers['content-encoding'], 'br');
