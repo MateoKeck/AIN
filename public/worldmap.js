@@ -36,7 +36,11 @@ const LAND = [
   [[-74, 19], [-70, 20], [-68, 18.5], [-72, 18]],
 ];
 
-export const MAP_BOUNDS = { west: -170, east: 180, north: 80, south: -58 };
+// Every longitude is on the map (the Tonga and Aleutian arcs sit west of -170). The polar
+// caps are not drawn: a point there is left off the map on purpose rather than moved to an edge,
+// where it would show the wrong place.
+export const MAP_BOUNDS = { west: -180, east: 180, north: 80, south: -60 };
+export const onMap = (lon, lat) => lon >= MAP_BOUNDS.west && lon <= MAP_BOUNDS.east && lat <= MAP_BOUNDS.north && lat >= MAP_BOUNDS.south;
 
 function inside(lon, lat, poly) {
   let hit = false;

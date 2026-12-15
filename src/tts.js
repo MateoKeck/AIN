@@ -295,10 +295,16 @@ export async function episodeFor(segments, gapSeconds = 0.45) {
       for (const seg of segments) {
         const audio = await audioFor(seg.id);
         if (!audio) throw new Error('segment audio unavailable');
-        const wavPath = path.join(DIR, `${seg.id}.dec.wav`);
-        await run('/usr/bin/afconvert', ['-f', 'WAVE', '-d', `LEI16@${PCM_RATE}`, path.join(DIR, `${seg.id}.m4a`), wavPath], { timeout: 60000 });
-        const pcm = wavData(await readFile(wavPath));
-        rm(wavPath, { force: true }).catch(() => {});
+        // Shared segments (bridges, the outro) have the same id in every reader's rundown, so two
+        // episodes built at once must not decode into one file.
+        const wavPath = path.join(DIR, `${seg.id}.${crypto.randomUUID()}.dec.wav`);
+        let pcm;
+        try {
+          await run('/usr/bin/afconvert', ['-f', 'WAVE', '-d', `LEI16@${PCM_RATE}`, path.join(DIR, `${seg.id}.m4a`), wavPath], { timeout: 60000 });
+          pcm = wavData(await readFile(wavPath));
+        } finally {
+          await rm(wavPath, { force: true }).catch(() => {});
+        }
         chapters.push({ start: Math.round(seconds * 10) / 10, title: seg.title || '', storyId: seg.storyId || null });
         parts.push(pcm, gap);
         seconds += pcmSeconds(pcm) + gapSeconds;
