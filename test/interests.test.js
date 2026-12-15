@@ -94,3 +94,17 @@ test('"but no", "but nothing about" and a refused "everything" are read as exclu
   assert.deepEqual(u.excluded, ['politics']);
   assert.equal(understand('a bit of everything', some).topics.length, some.length);
 });
+
+test('an exclusion followed by "but everything else" selects the rest', () => {
+  const some = ['world', 'us', 'politics', 'business', 'tech', 'science', 'health', 'climate'].map((id) => ({ id }));
+  for (const text of ["I don't want politics but everything else", 'no politics but everything else is fine', 'not politics, but the rest']) {
+    const u = understand(text, some);
+    assert.deepEqual(u.topics, some.map((t) => t.id).filter((id) => id !== 'politics'), text);
+    assert.deepEqual(u.excluded, ['politics'], text);
+    assert.deepEqual(u.interests, [], text + ': "everything else" is not a specific interest');
+  }
+  let u = understand('science but not sport', some);
+  assert.deepEqual(u.topics, ['science']);
+  u = understand('everything except politics', some);
+  assert.deepEqual(u.excluded, ['politics']);
+});

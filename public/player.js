@@ -34,7 +34,7 @@ export class Voice {
 
   start(seg, { muted = this.muted } = {}) {
     this.stop();
-    Object.assign(this, { seg, muted, paused: false, fraction: 0, elapsed: 0, heard: 0, reports: false });
+    Object.assign(this, { seg, muted, paused: false, fraction: 0, elapsed: 0, heard: 0 });
     const token = this.token;
     if (seg.audioUrl) {
       this.mode = 'audio';
@@ -74,7 +74,6 @@ export class Voice {
     u.rate = this.rate;
     u.onboundary = (e) => {
       if (token !== this.token || this.utterance !== u) return;
-      this.reports = true; // this device's voice says where it is
       this.heard = Math.max(this.heard, from + e.charIndex);
       this.#set(Math.max(this.fraction, (from + e.charIndex) / text.length));
     };
@@ -103,13 +102,14 @@ export class Voice {
 
   /**
    * Where to pick speech up again: the start of the sentence the listener was in.
-   * `spoken` asks for the last position the device's voice confirmed (so nothing unheard is
-   * skipped when it speaks more slowly than the estimate). The time estimate is used for captions
-   * that ran without sound, and for the few voices that never report their position.
+   * `spoken` asks for the last position the device's voice confirmed, so nothing unheard is
+   * skipped when it speaks more slowly than the estimate. A voice that never reports where it is
+   * has confirmed nothing past the start of its last utterance, so that is where it resumes:
+   * repeating is better than skipping. The time estimate is only for captions that ran without sound.
    */
   #resumeChar({ spoken = false } = {}) {
     const text = this.seg?.text || '';
-    const at = spoken && this.reports ? Math.min(this.heard, text.length) : Math.floor(this.fraction * text.length);
+    const at = spoken ? Math.min(this.heard, text.length) : Math.floor(this.fraction * text.length);
     const before = text.slice(0, at);
     const cut = Math.max(before.lastIndexOf('. '), before.lastIndexOf('? '), before.lastIndexOf('! '));
     return cut < 0 ? 0 : cut + 2;

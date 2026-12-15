@@ -6,7 +6,7 @@ import crypto from 'node:crypto';
 import dns from 'node:dns/promises';
 import http from 'node:http';
 import https from 'node:https';
-import { readdirSync, readFileSync, statSync, unlinkSync } from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import net from 'node:net';
 import path from 'node:path';
@@ -24,8 +24,20 @@ const known = new Map();    // id -> { url, group }
 // Which publisher each cached picture came from, kept on disk so a publisher's pictures can be
 // deleted with it even after a restart.
 const OWNERS = path.join(DIR, 'owners.json');
-let owners = {};
-try { owners = JSON.parse(readFileSync(OWNERS, 'utf8')); } catch { /* none yet */ }
+let owners = null;
+try { const o = JSON.parse(readFileSync(OWNERS, 'utf8')); if (o && typeof o === 'object' && !Array.isArray(o)) owners = o; } catch { /* none yet, or unreadable */ }
+if (!owners) {
+  // No usable record: the first start since owners were recorded (or the record was damaged). Any
+  // picture already cached has no known publisher and could not be deleted with it, so the cache
+  // is emptied once; pictures are fetched again on demand, this time with a record. Writing the
+  // record marks this as done, so later downloads are never touched by it.
+  owners = {};
+  try {
+    mkdirSync(DIR, { recursive: true });
+    for (const f of readdirSync(DIR)) if (!f.startsWith('owners.json')) unlinkSync(path.join(DIR, f));
+    writeFileSync(OWNERS, '{}');
+  } catch (e) { console.warn(`[images] could not prepare the picture cache: ${e.message}`); }
+}
 // One write-and-rename at a time: overlapping writes to the same temporary file can corrupt it.
 // A failed save is reported and does not hold up the next one.
 let ownersQueue = Promise.resolve();

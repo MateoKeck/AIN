@@ -24,20 +24,21 @@ const { Voice } = await import('../public/player.js');
 const text = 'First sentence here. Second sentence follows it. Third sentence comes after. Fourth sentence ends the clip.';
 const seg = { text, seconds: 20 };
 
-test('a voice that takes over a paused speech queue un-pauses it before speaking', () => {
+test('a voice that takes over a paused speech queue un-pauses it before speaking', (t) => {
   const a = new Voice(), b = new Voice();
+  t.after(() => { a.stop(); b.stop(); }); // a voice left running keeps a timer alive, even if an assertion fails
   a.start(seg);
   a.pause();
   assert.equal(paused, true);
   b.start(seg); // another clip starts while the first is paused
   assert.equal(paused, false, 'the new utterance is not left waiting in a paused queue');
   assert.ok(log.lastIndexOf('resume') > log.lastIndexOf('cancel') && log.lastIndexOf('speak') > log.lastIndexOf('resume'), 'cancel, resume, then speak');
-  a.stop(); b.stop();
 });
 
-test('speech resumes from the last sentence the voice confirmed, not from the time estimate', () => {
+test('speech resumes from the last sentence the voice confirmed, not from the time estimate', (t) => {
   const interrupted = [];
   const a = new Voice({ onInterrupted: () => interrupted.push(1) }), b = new Voice();
+  t.after(() => { a.stop(); b.stop(); });
   a.start(seg);
   const first = queue.at(-1);
   first.onboundary({ charIndex: text.indexOf('Second') + 3 }); // the voice is part-way through sentence two
@@ -47,14 +48,24 @@ test('speech resumes from the last sentence the voice confirmed, not from the ti
   b.stop();
   a.resume();
   assert.equal(queue.at(-1).text, text.slice(text.indexOf('Second')), 'picks up at the start of the sentence it was in');
-  a.stop();
 });
 
-test('captions that ran without sound resume by the clock, since nothing was spoken', () => {
+test('a voice that never reports its position resumes from where it last started speaking', (t) => {
+  const a = new Voice(), b = new Voice();
+  t.after(() => { a.stop(); b.stop(); });
+  a.start(seg);     // no boundary events from this voice
+  a.fraction = 0.9; // the clock has run well ahead of a slow voice
+  b.start(seg);
+  b.stop();
+  a.resume();
+  assert.equal(queue.at(-1).text, text, 'repeats from the start rather than skipping sentences nobody heard');
+});
+
+test('captions that ran without sound resume by the clock, since nothing was spoken', (t) => {
   const a = new Voice();
+  t.after(() => a.stop());
   a.start(seg, { muted: true }); // captions only
   a.fraction = 0.6;
   a.setMuted(false);
   assert.equal(queue.at(-1).text, text.slice(text.indexOf('Third')));
-  a.stop();
 });
