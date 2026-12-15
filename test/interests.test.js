@@ -108,3 +108,14 @@ test('an exclusion followed by "but everything else" selects the rest', () => {
   u = understand('everything except politics', some);
   assert.deepEqual(u.excluded, ['politics']);
 });
+
+test('"the rest" inside a longer phrase is part of the description, not a request for everything', () => {
+  for (const text of ['the rest of Europe', 'France and the rest of Europe', 'tell me about the rest of Asia']) {
+    assert.deepEqual(u(text).topics, ['world'], text);
+  }
+  const all = available.map((t) => t.id);
+  for (const text of ['science and the rest', 'the rest is fine', 'all the rest', 'the rest of the news', 'the rest of it']) {
+    assert.deepEqual(u(text).topics, all, text + ': every section');
+    assert.ok(!u(text).interests.some((i) => /rest/i.test(i)), text + ': not a specific interest');
+  }
+});

@@ -27,7 +27,10 @@ const NEGATIVE_LEAD = /^(?:but\s+)?(?:(?:i )?(?:do not|don['’]?t|dont) (?:care
 // "US" in capitals is the country; "us" is just a word, so that one check is case-sensitive.
 const pointsAt = (id, part) => TOPIC_WORDS[id].test(part) || (id === 'us' && /\bUS\b/.test(part));
 const QUESTION = /^(?:what|how|why|who|when|where|whether)\b/i; // "what the Fed does" is not a phrase to match stories on
-const EVERYTHING = /\b(?:everything|anything else|(?:all )?the rest|(?:a )?(?:little )?bit of everything|all (?:of it|topics|the news|news|sections))\b/i;
+const EVERYTHING = /\b(?:everything|anything else|(?:a )?(?:little )?bit of everything|all (?:of it|topics|the news|news|sections))\b/i;
+// "the rest" asks for every section only when it is the whole request ("not politics, but the
+// rest"). Inside a longer phrase ("the rest of Europe") it is part of what the reader described.
+const THE_REST = /^(?:all )?(?:the )?rest(?: of (?:it|them|the (?:news|sections|topics)))?$/i;
 
 /**
  * Turn a free-text description into { topics, interests, missing, excluded }.
@@ -62,7 +65,9 @@ export function understand(text, available) {
       if (EVERYTHING.test(part)) everything = true;
       part = part.replace(/^(?:but|and|or|so|then)\s+/i, ''); // ", but the rest": the joining word is not part of the interest
       for (let i = 0; i < 4 && FILLER.test(part); i++) part = part.replace(FILLER, '');
+      const whole = part.trim(); // "the rest of the news": checked before "news" is taken off the end
       part = part.replace(TRAILING, '').trim();
+      if (THE_REST.test(whole) || THE_REST.test(part)) { everything = true; continue; }
       const words = part.split(/\s+/).filter(Boolean);
       if (part.length < 3 || part.length > 40 || words.length > 4 || GENERIC.test(part) || NEGATIVE_LEAD.test(part) || QUESTION.test(part)) continue;
       if (Object.keys(TOPIC_WORDS).some((id) => !have.has(id) && pointsAt(id, part))) continue; // no source for it: don't promise to watch for it
