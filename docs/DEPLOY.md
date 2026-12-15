@@ -42,15 +42,22 @@ docker build -t aina .
 ```
 
 ```bash
-docker run -d -p 3000:3000 -v aina-data:/data -e ACCESS_CODE=choose-a-code aina
+docker run -d -p 127.0.0.1:3000:3000 -v aina-data:/data -e ACCESS_CODE=choose-a-code aina
 ```
+
+The container speaks plain HTTP. That command publishes it on the host's loopback address only,
+so nothing reaches it until HTTPS is in front: on a VPS, run a reverse proxy that terminates
+HTTPS (see Option C) and forwards to `127.0.0.1:3000`. Hosts such as Fly.io, Render and Railway
+terminate HTTPS for you and route to the container's port, so there you use their port setting
+instead of `-p`. Either way, set `TRUST_PROXY=1` (below).
 
 Set the keys you have (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY` or `ELEVENLABS_API_KEY`, `ADMIN_TOKEN`)
 as secrets on the host, never in the image. Mount the volume at `/data`. The container's health
 check requests `/login`.
 
-The container file was written without Docker available on the build machine, so it has not been
-built locally. The CI workflow builds it and checks that it starts.
+The container file was written without Docker available on the development machine, so it has
+not been built there. The CI workflow (`.github/workflows/ci.yml`) builds the image and checks
+that it starts and answers on `/login`; it has not been run on a real host yet.
 
 One process only: the library is a JSON file with a single writer. Do not scale to more than one
 instance until it moves to a database (see [ARCHITECTURE.md](../ARCHITECTURE.md)).

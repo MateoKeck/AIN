@@ -291,7 +291,7 @@ export function createWatch(root, ctx) {
   // Closing the dialog ends the preview: a video left playing behind a closed dialog cannot be stopped.
   $('exportDialog').addEventListener('close', () => { $('exportBody').querySelector('video')?.pause(); $('exportBody').replaceChildren(); });
   window.addEventListener('resize', () => { if (visible && !rec) fit(); });
-  document.addEventListener('fullscreenchange', () => { if (visible) fit(); });
+  document.addEventListener('fullscreenchange', () => { if (visible && !rec) fit(); }); // a recording keeps its size; the layout is refitted when it ends
   window.addEventListener('keydown', (e) => {
     if (e.metaKey || e.ctrlKey || e.altKey) return; // leave the browser's own shortcuts alone
     if (!visible || ctx.tab() !== 'watch' || e.target.closest?.('input, textarea, select, button, a, dialog') || document.body.classList.contains('reading')) return;

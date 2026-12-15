@@ -117,7 +117,13 @@ export function createReader(ctx) {
   }
 
   $('readerBack').addEventListener('click', () => close());
-  window.addEventListener('popstate', (e) => { if (!e.state?.reader) close({ pop: false }); });
+  // Back leaves the reader; Forward returns to its history entry, so the story is shown again
+  // (without adding another entry). A story that has left the edition just stays closed.
+  window.addEventListener('popstate', (e) => {
+    const story = e.state?.reader ? ctx.story(e.state.reader) : null;
+    if (story?.citations) open(story, { push: false });
+    else close({ pop: false });
+  });
   window.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !root.hidden && !document.querySelector('dialog[open]')) close(); });
 
   return { open, close, get current() { return current; }, isOpen: () => !root.hidden };

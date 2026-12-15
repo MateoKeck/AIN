@@ -5,6 +5,9 @@
 //   - one feed failing for one refresh does not relabel or rewrite stories
 //   - untrusted input (feeds, query strings, image addresses) cannot stall or misdirect the server
 import test from 'node:test';
+import { execFileSync } from 'node:child_process';
+import os from 'node:os';
+import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
 import { SOURCES } from '../src/sources.js';
 import { toArticle } from '../src/ingest.js';
@@ -416,4 +419,17 @@ test('every point the map plots falls inside the map box; the rest are left off'
   }
   assert.equal(onMap(-26.5, -61.2), false, 'far south of the drawn map');
   assert.equal(onMap(15, 84), false, 'far north of the drawn map');
+});
+
+test('under the test runner the data folder is a throwaway one, even with DATA_DIR exported', () => {
+  const paths = fileURLToPath(new URL('../src/paths.js', import.meta.url));
+  const probe = `import(${JSON.stringify(paths)}).then((m) => console.log(m.DATA_DIR))`;
+  const real = '/srv/aina-real-data';
+  const inTest = execFileSync(process.execPath, ['--input-type=module', '-e', probe], { env: { ...process.env, NODE_TEST_CONTEXT: 'child-v8', DATA_DIR: real }, encoding: 'utf8' }).trim();
+  assert.notEqual(inTest, real);
+  assert.ok(inTest.startsWith(os.tmpdir()) || inTest.includes('daily-edition-test-'), inTest);
+  const env = { ...process.env, DATA_DIR: real };
+  delete env.NODE_TEST_CONTEXT;
+  const live = execFileSync(process.execPath, ['--input-type=module', '-e', probe], { env, encoding: 'utf8' }).trim();
+  assert.equal(live, real, 'outside tests the configured folder is used');
 });

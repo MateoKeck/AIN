@@ -108,7 +108,8 @@ newsroom covers those well. Closing that gap is a licensing decision, not an eng
 
 Narration is one script per story, voiced once and reused by Listen, Watch and Scroll clips. The
 Watch broadcast is drawn in the browser from story data (no generated footage), so it costs nothing
-per viewer, and "Save as video" records it to an MP4 on the device. What was built, what was
+per viewer, and "Save as video" records it to an MP4 on the device (WebM where the browser has no MP4
+encoder). What was built, what was
 evaluated, and which tools are worth connecting next are in [docs/MEDIA.md](docs/MEDIA.md).
 
 ## Where things are

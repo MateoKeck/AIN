@@ -49,7 +49,7 @@ field by field: a source is fetched only if it is authorized; its article text i
 `fullText` is true; its images are kept only if `images` names a credit and a licence. Sources can
 also be narrowed to the parts of a feed that are news (`include`, `exclude`, `only`), capped
 (`maxItems`), and labelled as analysis (`form`). The licence table in `docs/SOURCES.md` is generated
-from the same records, and CI fails if it is out of date.
+from the same records, and `npm test` fails if it is out of date (the CI workflow runs the same check).
 
 Images never load from a third party in the reader's browser. `src/images.js` fetches a licensed
 image once, on the server, and serves it from this origin. Because the URL comes from a feed, that
@@ -58,8 +58,11 @@ address it checked, follows at most three redirects with the same checks, and st
 
 ## Variety and labels
 
-The front page takes at most one story per organization unless several newsrooms report it
-(`spread` in `src/verify.js`), so one busy press office cannot fill the page. Each story is
+The front page prefers variety: while other organizations have a story that qualifies, each
+organization gets one place, and a story several newsrooms report is exempt (`spread` in
+`src/verify.js`). This is a preference, not a hard limit. If too few organizations qualify to fill
+the page, the remaining places go to the next stories in ranked order, so one organization can
+then hold more than one. Each story is
 labelled by how it was verified: confirmed by independent newsrooms, direct from the organization
 that published it, analysis from one outlet, official data, or not yet verified. The label, the
 sources and the reasons for the ranking are shown under every story.
