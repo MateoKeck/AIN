@@ -18,7 +18,6 @@ const DIR = path.join(DATA_DIR, 'images');
 const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52]);
 const cached = (id) => (existsSync(DIR) ? readdirSync(DIR).filter((f) => f.startsWith(id)) : []);
 const owners = () => JSON.parse(readFileSync(path.join(DIR, 'owners.json'), 'utf8'));
-const settle = () => new Promise((r) => setTimeout(r, 50)); // lets the queued save of owners.json finish
 
 /**
  * A stand-in picture server. Each request waits until the test lets it answer, so the test can
@@ -50,7 +49,7 @@ test('a picture is downloaded once, recorded against its publisher, and deleted 
   const got = await pending;
   assert.equal(got?.type, 'image/png');
   assert.deepEqual(cached(pic.id), [`${pic.id}.png`]);
-  await settle();
+  await images.ownersSaved();
   assert.equal(owners()[pic.id], 'kept-publisher');
 
   assert.equal(http.get.mock.callCount(), 1);
@@ -59,7 +58,7 @@ test('a picture is downloaded once, recorded against its publisher, and deleted 
 
   assert.equal(images.dropImagesOf('kept-publisher'), 1);
   assert.deepEqual(cached(pic.id), []);
-  await settle();
+  await images.ownersSaved();
   assert.equal(owners()[pic.id], undefined);
   assert.equal(await images.imageFor(pic.id), null, 'and it is not fetched again');
   assert.equal(http.get.mock.callCount(), 1);
@@ -74,7 +73,7 @@ test('a publisher removed while its picture is downloading: the picture is not k
   server.answer();                             // then the picture arrives
   assert.equal(await pending, null);
   assert.deepEqual(cached(pic.id), [], 'nothing was written');
-  await settle();
+  await images.ownersSaved();
   assert.equal(owners()[pic.id], undefined);
 
   // The interruption is not held against the picture: once it is listed again it is fetched
@@ -158,6 +157,6 @@ test('a publisher removed just as its picture gets its final name: the file is d
   server.answer();
   assert.equal(await pending, null);
   assert.deepEqual(cached(pic.id), []);
-  await settle();
+  await images.ownersSaved();
   assert.equal(owners()[pic.id], undefined);
 });

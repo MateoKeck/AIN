@@ -49,6 +49,8 @@ const saveOwners = () => (ownersQueue = ownersQueue.then(async () => {
   await writeFile(OWNERS + '.tmp', JSON.stringify(owners));
   await rename(OWNERS + '.tmp', OWNERS);
 }).catch((e) => console.warn(`[images] could not save the record of picture owners: ${e.message}`)));
+/** Resolves once the record on disk is up to date with every change made so far. */
+export const ownersSaved = () => ownersQueue;
 // Counts publisher removals, so a download that was already under way when its publisher was
 // removed does not put the picture back.
 const removals = new Map(); // group -> number of times removed

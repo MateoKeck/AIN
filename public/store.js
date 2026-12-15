@@ -24,16 +24,27 @@ export const prefs = {
 
 // ---- Overlapping requests ---------------------------------------------------
 /**
- * Keeps answers to overlapping requests in order. `start()` numbers a request as it goes out;
- * `claim(n)` is asked when request n has an answer (or a failure) to put on the page, and says
- * yes unless a request that started later has put its own there already. So the latest answer
- * wins whichever arrives first, and an earlier answer is still used when the later request is
- * slow or fails: a failed request never leaves the page with nothing.
+ * Keeps answers to overlapping requests for the same page in order.
+ *   start({ cleared })  a request goes out; returns its number. `cleared` says the page was
+ *                       emptied for it, so it has to end with an answer or a notice.
+ *   claim(n)            request n has an answer: may it draw? Yes, unless a request that started
+ *                       later has drawn already. So the latest answer wins whichever arrives
+ *                       first, and an earlier answer is still used while a later request is out,
+ *                       or when that one fails.
+ *   fail(n)             request n failed: should the page say so? Only when the page is empty and
+ *                       no other request is still out that could fill it. A failure never
+ *                       replaces an edition, and never hides one that is still on its way.
  */
 export function requestOrder() {
   let started = 0;
   let drawn = 0;
-  return { start: () => ++started, claim: (n) => (n < drawn ? false : ((drawn = n), true)) };
+  let empty = false;
+  const out = new Set();
+  return {
+    start({ cleared = false } = {}) { if (cleared) empty = true; out.add(++started); return started; },
+    claim(n) { out.delete(n); if (n < drawn) return false; drawn = n; empty = false; return true; },
+    fail(n) { out.delete(n); return empty && out.size === 0; },
+  };
 }
 
 // ---- Story-level consumption across formats ---------------------------------
