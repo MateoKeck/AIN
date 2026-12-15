@@ -42,3 +42,22 @@ export function entities(text = '') {
   });
   return out;
 }
+
+// ---- sentence splitting -----------------------------------------------------------------
+// "U.S. Department", "Dr. Smith", "VEB.RF" and "4.25 percent" are not sentence ends. A wrong merge
+// only makes a sentence longer; a wrong split produces a fragment a reader sees, so when in doubt, merge.
+const ABBREV = /(?:\b(?:Mr|Mrs|Ms|Dr|Prof|Sen|Rep|Gov|Gen|Col|Lt|Sgt|Capt|Adm|Rev|Hon|St|Mt|Ft|No|Nos|vs|v|etc|Inc|Ltd|Co|Corp|Bros|Jr|Sr|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec|approx|est|al|Fig|Vol|Dept|Univ)\.|\b(?:e\.g|i\.e|a\.m|p\.m)\.|(?:^|[\s(“"])[A-Z]\.)$/;
+const ACRONYM = /(?:\b[A-Z]\.){2,}$/;
+const STARTER = /^["“(]?(?:The|A|An|It|Its|He|She|They|We|I|In|On|At|But|And|This|That|These|Those|There|If|When|While|After|Before|However|Meanwhile|Officials|According|Under|For|As|By|With|Since|Last|Earlier|Later|Now|Still|Yet|So|Both|Each|Many|Most|Some|No|Not|His|Her|Their|Our)\b/;
+
+/** Split text into sentences without breaking abbreviations, initials, acronyms or decimals. */
+export function splitSentences(text = '') {
+  const parts = String(text).replace(/\s+/g, ' ').trim().split(/(?<=[.!?…]["”’')\]]?)\s+(?=["“‘(\[]?[A-Z0-9])/);
+  const out = [];
+  for (const part of parts) {
+    const prev = out[out.length - 1];
+    if (prev !== undefined && (ABBREV.test(prev) || (ACRONYM.test(prev) && !STARTER.test(part)))) out[out.length - 1] = prev + ' ' + part;
+    else out.push(part);
+  }
+  return out.map((x) => x.trim()).filter(Boolean);
+}

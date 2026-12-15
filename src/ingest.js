@@ -37,6 +37,7 @@ export function toArticle(item, src, now = Date.now()) {
   if (!url) return null;
   if (src.include && !src.include.test(url)) return null;                 // e.g. press releases only
   if (src.exclude && src.exclude.test(item.title)) return null;           // maintenance notices, podcasts, appeals
+  if (src.only && !src.only.test(item.title)) return null;                // e.g. headline statistics only
   const summary = src.strip ? (item.summary || '').replace(src.strip, '') : item.summary || '';
   const author = item.author && item.author !== src.name && !/^(fda|staff)$/i.test(item.author) ? item.author : null;
   const p = src.permission || {};

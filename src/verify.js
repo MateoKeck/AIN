@@ -221,6 +221,24 @@ export function lead(cluster) {
 }
 
 /**
+ * Take the first n stories in ranked order, but let any one source group contribute at most `cap`
+ * of them while other groups still have something to offer (multi-newsroom stories are exempt).
+ * If that leaves gaps, they are filled in ranked order, so nothing important is dropped for variety.
+ */
+export function spread(ranked, n, cap = 1) {
+  const used = new Map(), out = [], held = [];
+  for (const c of ranked) {
+    if (out.length >= n) break;
+    const g = c.independent > 1 ? null : (lead(c)?.sourceGroup || lead(c)?.sourceId || null);
+    if (g && (used.get(g) || 0) >= cap) { held.push(c); continue; }
+    if (g) used.set(g, (used.get(g) || 0) + 1);
+    out.push(c);
+  }
+  for (const c of held) { if (out.length >= n) break; out.push(c); }
+  return out.sort((a, b) => ranked.indexOf(a) - ranked.indexOf(b));
+}
+
+/**
  * Select stories for a reader.
  * - front: top confirmed stories overall (never lets anyone live in a bubble)
  * - developing: top unverified-but-important stories, clearly separated and labeled
@@ -237,7 +255,8 @@ export function select(assessed, { topics = [], interests = [], max = 24, frontP
   const chosen = new Set(topics);
   // General news: the most important verified or direct-from-source stories, whatever the reader's topics.
   // An advocacy group's own post can appear in a topic section, but it never leads the general front page.
-  const front = ok.filter((c) => c.status === 'confirmed' || (c.status === 'official' && c.articles.some((a) => a.orgType !== 'advocacy'))).slice(0, frontPage);
+  // No single organization may fill the front page: one story per source group unless newsrooms confirmed it.
+  const front = spread(ok.filter((c) => c.status === 'confirmed' || (c.status === 'official' && c.articles.some((a) => a.orgType !== 'advocacy'))), frontPage, 1);
   front.forEach((c) => { c.placement = 'front'; });
   // The Developing section is reserved for MAJOR stories that failed the stricter bar.
   // Ordinary single-source stories stay in their topic section with a "Developing" badge.
@@ -260,7 +279,7 @@ export function select(assessed, { topics = [], interests = [], max = 24, frontP
   }
   const perSection = Math.max(2, Math.floor((max - frontPage) / Math.max(1, chosen.size)));
   const out = [];
-  for (const [topic, arr] of sections) out.push({ topic, stories: arr.slice(0, perSection) });
+  for (const [topic, arr] of sections) out.push({ topic, stories: spread(arr, perSection, Math.max(1, Math.ceil(perSection / 2))) });
   out.sort((a, b) => topics.indexOf(a.topic) - topics.indexOf(b.topic));
   if (forYou.length) out.unshift({ topic: 'foryou', stories: forYou });
   return { front, developing: dev, sections: out };

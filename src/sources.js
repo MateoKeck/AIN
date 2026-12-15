@@ -101,7 +101,7 @@ const AUTHORIZED = [
     url: 'https://www.sec.gov/news/pressreleases.rss',
     permission: ok2(PD, 'https://www.sec.gov/about/privacy-information', 'Source: U.S. Securities and Exchange Commission') },
   { id: 'whitehouse', name: 'The White House', kind: 'official', orgType: 'government', tier: 1, group: 'us-whitehouse', topics: ['politics', 'us'], lock: true, maxItems: 6,
-    exclude: /\b(presidential message|proclamation on|national .{3,40} (day|week|month)|nominations? sent|appointments?|remarks by|press gaggle|readout)\b/i,
+    exclude: /\b(first lady|presidential message|proclamation on|national .{3,40} (day|week|month)|nominations? sent|appointments?|remarks by|press gaggle|readout)\b/i,
     url: 'https://www.whitehouse.gov/news/feed/',
     permission: ok2(PD, 'https://www.whitehouse.gov/copyright/', 'Source: The White House') },
   { id: 'doj-news', name: 'U.S. Department of Justice', kind: 'official', orgType: 'government', tier: 1, group: 'us-doj', topics: ['us', 'politics'], lock: true, maxItems: 6,
@@ -126,10 +126,14 @@ const AUTHORIZED = [
 
   // ---- UK and EU official ---------------------------------------------------------------
   { id: 'govuk-news', name: 'GOV.UK', kind: 'official', orgType: 'government', tier: 1, group: 'uk-gov', topics: ['world', 'politics', 'business', 'health', 'climate'], lock: true, maxItems: 8,
-    exclude: /\b(appointed|appointments?|reappointed|honours|minutes|speech|transcript|consultation (outcome|response)|statistics release calendar|ambassador)\b/i,
+    include: /\/government\/news\//, // news stories and press releases: no speeches, statements or case studies
+    exclude: /\b(appointed|appointments?|reappointed|honours|minutes|speech|lecture|transcript|consultation (outcome|response)|statistics release calendar|ambassador)\b/i,
     url: 'https://www.gov.uk/search/news-and-communications.atom',
     permission: ok2(OGL, OGL_URL, 'Contains public sector information licensed under the Open Government Licence v3.0.') },
   { id: 'uk-ons', name: 'UK Office for National Statistics', kind: 'official', orgType: 'government', tier: 1, group: 'uk-ons', topics: ['business'], lock: true, maxItems: 3,
+    // The calendar lists every release; only the headline economic statistics are news.
+    only: /\b(GDP|gross domestic product|consumer price inflation|labour market overview|retail sales|public sector finances|house price index|uk trade|balance of payments)\b/i,
+    exclude: /\b(quality|methodology|revisions?|time series|dataset)\b/i,
     url: 'https://www.ons.gov.uk/releasecalendar?rss',
     permission: ok2(OGL, 'https://www.ons.gov.uk/help/terms-conditions', 'Source: Office for National Statistics, licensed under the Open Government Licence v3.0.') },
   { id: 'ec-press', name: 'European Commission', kind: 'official', orgType: 'government', tier: 1, group: 'eu-commission', topics: ['world', 'politics', 'business', 'climate'], lock: true,
@@ -140,6 +144,7 @@ const AUTHORIZED = [
 
   // ---- observatories: text AND images are CC BY 4.0 -----------------------------------------
   { id: 'eso', name: 'European Southern Observatory', kind: 'official', orgType: 'research', tier: 1, group: 'eso', topics: ['science'], lock: true, maxAgeHours: 336,
+    exclude: /^(organi[sz]ation release|announcement)\b/i,
     url: 'https://www.eso.org/public/news/feed/',
     permission: ok2('CC BY 4.0', 'https://www.eso.org/public/outreach/copyright/', 'Credit: ESO', { images: { credit: 'ESO (full credit on the linked release)', license: 'CC BY 4.0' } }) },
   { id: 'esa-hubble', name: 'ESA/Hubble', kind: 'official', orgType: 'research', tier: 1, group: 'esa-hubble', topics: ['science'], lock: true, maxAgeHours: 336,
@@ -149,6 +154,7 @@ const AUTHORIZED = [
     url: 'https://esawebb.org/news/feed/',
     permission: ok2('CC BY 4.0', 'https://esawebb.org/copyright/', 'Credit: ESA/Webb', { images: { credit: 'ESA/Webb (full credit on the linked release)', license: 'CC BY 4.0' } }) },
   { id: 'noirlab', name: 'NSF NOIRLab', kind: 'official', orgType: 'research', tier: 1, group: 'noirlab', topics: ['science'], lock: true, maxAgeHours: 336,
+    exclude: /^(organi[sz]ation release|announcement)\b/i,
     url: 'https://noirlab.edu/public/news/feed/',
     permission: ok2('CC BY 4.0', 'https://noirlab.edu/public/copyright/', 'Credit: NOIRLab', { images: { credit: 'NOIRLab (full credit on the linked release)', license: 'CC BY 4.0' } }) },
 
@@ -159,15 +165,15 @@ const AUTHORIZED = [
   { id: 'futurity', name: 'Futurity', kind: 'official', orgType: 'research', tier: 2, group: 'futurity', topics: ['science', 'health', 'climate', 'tech'], lock: true, maxAgeHours: 120, maxItems: 6,
     url: 'https://www.futurity.org/feed/',
     permission: ok2('CC BY 4.0', 'https://www.futurity.org/about/', 'Originally published by Futurity.org') },
-  { id: 'plos-medicine', name: 'PLOS Medicine', kind: 'official', orgType: 'journal', tier: 1, group: 'plos', topics: ['health'], lock: true, maxAgeHours: 168, maxItems: 3,
+  { id: 'plos-medicine', name: 'PLOS Medicine', kind: 'official', orgType: 'journal', tier: 2, group: 'plos', topics: ['health'], lock: true, maxAgeHours: 168, maxItems: 2,
     exclude: /^(correction|retraction|expression of concern)\b/i,
     url: 'https://journals.plos.org/plosmedicine/feed/atom',
     permission: ok2('CC BY 4.0', 'https://journals.plos.org/plosone/s/licenses-and-copyright', 'PLOS Medicine (authors and DOI on the linked article)') },
-  { id: 'plos-climate', name: 'PLOS Climate', kind: 'official', orgType: 'journal', tier: 1, group: 'plos', topics: ['climate'], lock: true, maxAgeHours: 168, maxItems: 3,
+  { id: 'plos-climate', name: 'PLOS Climate', kind: 'official', orgType: 'journal', tier: 2, group: 'plos', topics: ['climate'], lock: true, maxAgeHours: 168, maxItems: 2,
     exclude: /^(correction|retraction|expression of concern)\b/i,
     url: 'https://journals.plos.org/climate/feed/atom',
     permission: ok2('CC BY 4.0', 'https://journals.plos.org/plosone/s/licenses-and-copyright', 'PLOS Climate (authors and DOI on the linked article)') },
-  { id: 'plos-biology', name: 'PLOS Biology', kind: 'official', orgType: 'journal', tier: 1, group: 'plos', topics: ['science'], lock: true, maxAgeHours: 168, maxItems: 3,
+  { id: 'plos-biology', name: 'PLOS Biology', kind: 'official', orgType: 'journal', tier: 2, group: 'plos', topics: ['science'], lock: true, maxAgeHours: 168, maxItems: 2,
     exclude: /^(correction|retraction|expression of concern)\b/i,
     url: 'https://journals.plos.org/plosbiology/feed/atom',
     permission: ok2('CC BY 4.0', 'https://journals.plos.org/plosone/s/licenses-and-copyright', 'PLOS Biology (authors and DOI on the linked article)') },

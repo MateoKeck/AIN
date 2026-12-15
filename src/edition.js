@@ -12,6 +12,7 @@ import { claudeText, llmEnabled } from './llm.js';
 import { keyNumbers, extractTakeaways, distinctSentences, sentences } from './media.js';
 import { bodyFor } from './library.js';
 import { TOPIC_LABELS } from './sources.js';
+import { splitSentences } from './text.js';
 import { registerImage } from './images.js';
 
 function citations(c) {
@@ -23,7 +24,7 @@ function citations(c) {
 }
 
 function firstSentences(text, n = 2, maxLen = 320) {
-  const parts = (text.match(/[^.!?]+[.!?]+(\s|$)/g) || [text]).map((s) => s.trim()).filter(Boolean);
+  const parts = splitSentences(text);
   let out = parts.slice(0, n).join(' ');
   if (out.length > maxLen) out = out.slice(0, maxLen).replace(/\s+\S*$/, '') + '…';
   return out;
