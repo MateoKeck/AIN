@@ -2,7 +2,7 @@
 // Every format uses these same components, from the same `story.media.visual` data, so a chart
 // in Read is the chart in Scroll (Watch draws the same data on its canvas, see broadcast.js).
 import { h } from './dom.js';
-import { landDots, project, MAP_ASPECT } from './worldmap.js';
+import { landDots, project, onMap, MAP_ASPECT } from './worldmap.js';
 
 const NS = 'http://www.w3.org/2000/svg';
 export function svg(tag, attrs = {}, ...children) {
@@ -72,17 +72,18 @@ function mapEl(visual) {
   const W = 700, H = Math.round(W / MAP_ASPECT);
   const box = { x: 0, y: 0, w: W, h: H };
   const land = landDots(3).map(([lon, lat]) => { const [x, y] = project(lon, lat, box); return svg('circle', { cx: x.toFixed(1), cy: y.toFixed(1), r: 2 }); });
-  const pts = [...(visual.points || [])].sort((a, b) => a.mag - b.mag).map((p) => {
+  const plotted = (visual.points || []).filter((p) => onMap(p.lon, p.lat));
+  const pts = [...plotted].sort((a, b) => a.mag - b.mag).map((p) => {
     const [x, y] = project(p.lon, p.lat, box);
     return svg('circle', { cx: x.toFixed(1), cy: y.toFixed(1), r: magRadius(p.mag).toFixed(1), class: 'map-pt' + (p.key ? ' key' : '') }, svg('title', {}, `M ${p.mag.toFixed(1)} · ${p.label}`));
   });
   let focus = null;
-  if (visual.focus) {
+  if (visual.focus && onMap(visual.focus.lon, visual.focus.lat)) {
     const [x, y] = project(visual.focus.lon, visual.focus.lat, box);
     focus = svg('g', { class: 'map-focus' }, svg('circle', { cx: x.toFixed(1), cy: y.toFixed(1), r: 16 }), svg('circle', { cx: x.toFixed(1), cy: y.toFixed(1), r: 26, class: 'outer' }));
   }
   return h('figure', { class: 'visual map' },
-    svg('svg', { viewBox: `0 0 ${W} ${H}`, class: 'map-svg', role: 'img', 'aria-label': `${visual.title}. ${visual.points?.length || 0} locations plotted on a world map.` },
+    svg('svg', { viewBox: `0 0 ${W} ${H}`, class: 'map-svg', role: 'img', 'aria-label': `${visual.title}. ${plotted.length} locations plotted on a world map.` },
       svg('g', { class: 'map-land' }, land), svg('g', {}, pts), focus),
     h('figcaption', {}, visual.focus ? h('strong', {}, visual.focus.label) : null, visual.focus && visual.legend ? ' · ' : '', visual.legend || ''));
 }

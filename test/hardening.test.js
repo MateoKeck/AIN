@@ -17,11 +17,13 @@ import { parseProfile, editionFor } from '../src/editions.js';
 import { storiesOf, sourceWords, ungroundedNumbers, sourceExcerpts } from '../src/edition.js';
 import { isPublicUrl, isBlockedAddress } from '../src/images.js';
 import { forSystemVoice } from '../src/tts.js';
-import { parseQuakes, setDataStories, dataState, dropDataGroup, DATA_SOURCES } from '../src/datadesk.js';
+import { parseQuakes, setDataStories, dataState, dropDataGroup, refreshData, DATA_SOURCES } from '../src/datadesk.js';
 import { attributionLine } from '../src/script.js';
 import { keyNumbers } from '../src/media.js';
 import { resetMeter } from '../src/meter.js';
-import { LIBRARY } from '../src/policy.js';
+import { LIBRARY, ANALYSIS_TITLE } from '../src/policy.js';
+import { topicsFromCategories } from '../src/topics.js';
+import { onMap, project, MAP_BOUNDS } from '../public/worldmap.js';
 import { sampleArticles } from './fixtures/stories.js';
 
 const src = (id) => SOURCES.find((s) => s.id === id);
@@ -367,4 +369,51 @@ test('the spoken source line names newsrooms as newsrooms and releases as releas
   assert.match(attributionLine(analyses), /^These are analysis pieces from Global Voices and 360info/);
   const one = { status: 'analysis', independentSources: 1, warnings: [], citations: [cite('Global Voices', 'newsroom')] };
   assert.match(attributionLine(one), /^This is an analysis piece from Global Voices/);
+});
+
+test('when every data feed fails, the kept set drops a blocked publisher and a removed story', async () => {
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = () => Promise.reject(new Error('offline'));
+  try {
+    const story = (id, src) => ({ id, topics: ['science'], citations: [{ source: src.name }] });
+    setDataStories([story('d-quakes', DATA_SOURCES.usgs), story('d-markets', DATA_SOURCES.treasury)]);
+    let kept = await refreshData({ force: true, blocked: (g) => g === DATA_SOURCES.usgs.group });
+    assert.deepEqual(kept.map((x) => x.id), ['d-markets'], 'the blocked publisher\'s story is not carried over');
+    kept = await refreshData({ force: true, removed: (id) => id === 'd-markets' });
+    assert.deepEqual(kept, [], 'nor is a story an editor removed');
+    setDataStories([story('d-quakes', DATA_SOURCES.usgs)]);
+    kept = await refreshData({ force: true });
+    assert.deepEqual(kept.map((x) => x.id), ['d-quakes'], 'with nothing blocked, an outage keeps the last good set');
+  } finally {
+    globalThis.fetch = realFetch;
+    setDataStories([]);
+  }
+});
+
+test('a headline that merely starts with "What" is news; explainer shapes are analysis', () => {
+  for (const t of ['What officials called a minor fire kills 20 people', 'What island residents feared has happened: volcano erupts', 'Whatever it takes: PM vows action'])
+    assert.equal(ANALYSIS_TITLE.test(t), false, t);
+  for (const t of ['What is a tariff', 'What to know about the vote', 'What we know so far', 'What the Fed decision means for your mortgage', 'What a new study reveals about sleep', 'What happens next in the trial'])
+    assert.equal(ANALYSIS_TITLE.test(t), true, t);
+});
+
+test('feed category hints match whole words, not the start of unrelated ones', () => {
+  assert.deepEqual(topicsFromCategories(['Global warming']), ['climate']);
+  assert.deepEqual(topicsFromCategories(['Lawn care']), []);
+  assert.deepEqual(topicsFromCategories(['Warehouse automation']), []);
+  assert.deepEqual(topicsFromCategories(['Laboratory science']), ['science']);
+  assert.deepEqual(topicsFromCategories(['War']), ['politics']);
+  assert.deepEqual(topicsFromCategories(['Laws']), ['politics']);
+  assert.deepEqual(topicsFromCategories(['Labour']), ['business']);
+});
+
+test('every point the map plots falls inside the map box; the rest are left off', () => {
+  const box = { x: 10, y: 20, w: 720, h: 280 };
+  for (const [lon, lat] of [[-179.9, -20.5], [-175.2, 51.6], [179.9, -58], [0, MAP_BOUNDS.north], [142.4, 38.3]]) {
+    assert.equal(onMap(lon, lat), true, `${lon},${lat}`);
+    const [x, y] = project(lon, lat, box);
+    assert.ok(x >= box.x && x <= box.x + box.w && y >= box.y && y <= box.y + box.h, `${lon},${lat} lands in the box`);
+  }
+  assert.equal(onMap(-26.5, -61.2), false, 'far south of the drawn map');
+  assert.equal(onMap(15, 84), false, 'far north of the drawn map');
 });

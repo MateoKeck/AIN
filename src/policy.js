@@ -89,7 +89,9 @@ export const ROUTINE_RELEASE = /\b(media (advisory|accreditation|invited|availab
 // witnesses" are news. Generic words only count as a label ("Analysis: ...", "... | Opinion").
 const FORM_LABEL = '(?:analysis|opinion|commentary|interview|review|perspective|explainer|essay|podcast|q ?& ?a)';
 export const ANALYSIS_TITLE = new RegExp([
-  '^(?:how|why|what|inside|behind|meet|remembering|reflections?|lessons? (?:from|of|in))\\b',
+  '^(?:how|why|inside|behind|meet|remembering|reflections?|lessons? (?:from|of|in))\\b',
+  // "What officials called a minor fire kills 20" is news: only the explainer shapes count.
+  "^what (?:(?:is|are|was|were|does|do|did|happens|happened|comes next|it means|it takes|this means|that means|we (?:know|learned)|you (?:need|should)|to (?:know|expect|watch))\\b|[^,:]{1,60} (?:means? for|means? to|tells? us|reveals? about|says? about|could mean|would mean|might mean)\\b)",
   '^the (?:case (?:for|against)|story of|rise (?:of|and)|fall of|future of|problem with|trouble with|truth about|fight (?:for|over)|struggle (?:for|over)|battle (?:for|over)|legacy of|art of|politics of|hidden|untold|making of|limits of|myth of)\\b',
   '\\?\\s*$',
   `^${FORM_LABEL}\\s*[:|–—-]`,

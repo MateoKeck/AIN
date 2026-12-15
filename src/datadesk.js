@@ -238,8 +238,9 @@ export async function refreshData({ now = Date.now(), force = false, blocked = (
     state.report = keys.map((k, i) => { const r = settled[i]; if (r.status === 'fulfilled') got[k] = r.value; return { id: 'data-' + k, ok: r.status === 'fulfilled', ...(r.status === 'fulfilled' ? { kept: r.value.length } : { error: String(r.reason?.message || r.reason) }) }; });
     const stories = [marketsStory({ treasury: got.treasury, ecb: got.ecb }), quakesStory({ all: got.quakesAll, significant: got.quakesSig }, now)].filter(Boolean)
       .filter((s) => !removed(s.id)); // a data story an editor took down stays down
-    // If everything failed, keep the last good set rather than dropping the data briefing.
-    if (stories.length || !state.stories.length) state.stories = stories;
+    // If everything failed, keep the last good set rather than dropping the data briefing,
+    // but never a story an editor removed or one built on a publisher that is now blocked.
+    state.stories = stories.length ? stories : state.stories.filter((s) => !removed(s.id) && !groupsOf(s).some((g) => blocked(g)));
     state.updatedAt = now;
     return state.stories;
   })().finally(() => { state.refreshing = null; });
@@ -256,12 +257,15 @@ export function dropDataStory(id) {
   return before - state.stories.length;
 }
 
+/** The publishers whose figures a data story is built on. */
+const GROUP_OF = new Map(Object.values(DATA_SOURCES).map((d) => [d.name, d.group]));
+const groupsOf = (story) => [...new Set((story.citations || []).map((c) => GROUP_OF.get(c.source)).filter(Boolean))];
+
 /** Take out every data story that uses a publisher's figures (publisher-level removal). It is rebuilt without them at the next refresh. */
 export function dropDataGroup(group) {
-  const names = new Set(Object.values(DATA_SOURCES).filter((d) => d.group === group).map((d) => d.name));
-  if (!names.size) return 0;
+  if (![...GROUP_OF.values()].includes(group)) return 0;
   const before = state.stories.length;
-  state.stories = state.stories.filter((s) => !s.citations.some((c) => names.has(c.source)));
+  state.stories = state.stories.filter((s) => !groupsOf(s).includes(group));
   if (state.stories.length !== before) state.updatedAt = Math.max(Date.now(), state.updatedAt + 1);
   return before - state.stories.length;
 }

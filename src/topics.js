@@ -23,12 +23,12 @@ for (const [topic, words] of Object.entries(KEYWORDS)) {
 
 // Feed category labels ("Environment", "Sport") mapped onto our topics.
 const CATEGORY_HINTS = [
-  [/\b(politic|election|government|governance|law|human rights|censorship|protest|war|conflict)/i, 'politics'],
-  [/\b(econom|business|finance|market|trade|labou?r|development)/i, 'business'],
+  [/\b(politic|election|government|governance|laws?\b|human rights|censorship|protest|wars?\b|conflict)/i, 'politics'],
+  [/\b(econom|business|finance|market|trade|labou?r\b|development)/i, 'business'],
   [/\b(tech|digital|internet|privacy|cyber|ai\b|artificial intelligence|surveillance|encryption)/i, 'tech'],
   [/\b(science|space|astronom|research|physics|biolog)/i, 'science'],
   [/\b(health|medicine|medical|disease|covid|drug)/i, 'health'],
-  [/\b(climate|environment|energy|biodiversity|wildlife|weather|disaster)/i, 'climate'],
+  [/\b(climate|global warming|environment|energy|biodiversity|wildlife|weather|disaster)/i, 'climate'],
   [/\b(sport|football|soccer|olympic|basketball|tennis|cricket|rugby)/i, 'sports'],
   [/\b(culture|arts?\b|film|music|entertainment|literature|books?|tv\b|media)/i, 'entertainment'],
   [/\b(united states|usa|north america)\b|\bu\.s\.(?!\w)/i, 'us'],
