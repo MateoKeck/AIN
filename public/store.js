@@ -32,7 +32,9 @@ export const prefs = {
  *                       first, and an earlier answer is still used while a later request is out,
  *                       or when that one fails.
  *   fail(n)             request n failed: what should the page do? Nothing (null) while it
- *                       shows an edition or another request is still out that could fill it.
+ *                       shows an edition or another request is still out that could fill it
+ *                       (one that started after the edition last drawn; an older one would be
+ *                       dropped when it answers).
  *                       Otherwise 'restore' when an edition was drawn before the page was
  *                       cleared (put it back and say the update failed), or 'notice' when there
  *                       has never been one. A failure never replaces an edition for good, and
@@ -48,7 +50,9 @@ export function requestOrder() {
     claim(n) { out.delete(n); if (n < drawn) return false; drawn = n; empty = false; return true; },
     fail(n) {
       out.delete(n);
-      if (!empty || out.size) return null;
+      // A request that started before the edition last drawn can no longer claim the page, so it
+      // is not something to wait for.
+      if (!empty || [...out].some((m) => m > drawn)) return null;
       if (!drawn) return 'notice';
       empty = false; // the earlier edition goes back on the page
       return 'restore';
