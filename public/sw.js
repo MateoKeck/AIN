@@ -1,7 +1,7 @@
 // Network-first everywhere (news and UI should always be fresh); cache is the offline fallback.
-const SHELL = 'shell-v6';
+const SHELL = 'shell-v7';
 const DATA = 'data-v2';
-const ASSETS = ['/', '/index.html', '/styles.css', '/app.js', '/dom.js', '/store.js', '/player.js', '/read.js', '/article.js', '/listen.js', '/watch.js', '/scroll.js', '/welcome.js', '/broadcast.js', '/visuals.js', '/worldmap.js', '/icon.svg', '/manifest.webmanifest'];
+const ASSETS = ['/', '/index.html', '/styles.css', '/app.js', '/dom.js', '/store.js', '/player.js', '/read.js', '/article.js', '/listen.js', '/watch.js', '/scroll.js', '/welcome.js', '/interests.js', '/broadcast.js', '/visuals.js', '/worldmap.js', '/icon.svg', '/manifest.webmanifest'];
 const OFFLINE_API = ['/api/edition', '/api/rundown', '/api/config', '/api/topics', '/api/sources'];
 
 self.addEventListener('install', (e) => {

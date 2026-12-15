@@ -81,7 +81,8 @@ export const PRICES = {
 export const TARGETS = { freeUserMonthly: 0.2, premiumUserMonthly: 2.0 };
 
 // Housekeeping announcements from official feeds that are not news (media logistics etc.).
-export const ROUTINE_RELEASE = /\b(media (advisory|accreditation|invited|availability)|invites? media|to (host|hold) (a )?(media|press|news) (briefing|conference|teleconference|call)|coverage (set|schedule)|schedule (of|for) (events|meetings)|meeting (minutes|agenda)|approval of application|we(’|')?re hiring|job opening|vacanc(y|ies))\b/i;
+// ...and advice or how-to posts, which are guidance for an audience, not news of an event.
+export const ROUTINE_RELEASE = /\b(media (advisory|accreditation|invited|availability)|invites? media|to (host|hold) (a )?(media|press|news) (briefing|conference|teleconference|call)|coverage (set|schedule)|schedule (of|for) (events|meetings)|meeting (minutes|agenda)|approval of application|we(’|')?re hiring|job opening|vacanc(y|ies)|now is the time to|how to (prepare|apply|register|get|claim|check|stay)|what you need to know|get(ting)? ready for|a guide to|your questions answered|frequently asked questions|faqs?|reminder (to|for|about)|tips (for|on|to))\b/i;
 
 // Headlines shaped like features, explainers, interviews or opinion rather than news reports.
 // Deliberately narrow: "Will Smith ...", "Court agrees to review ruling" and "Police interview

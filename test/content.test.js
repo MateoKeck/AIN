@@ -6,9 +6,10 @@ import { parseFeed, htmlToParagraphs, stripHtml } from '../src/rss.js';
 import { toArticle } from '../src/ingest.js';
 import { SOURCES, ACTIVE_SOURCES, REJECTED_SOURCES } from '../src/sources.js';
 import { splitSentences } from '../src/text.js';
-import { ANALYSIS_TITLE } from '../src/policy.js';
+import { ANALYSIS_TITLE, ROUTINE_RELEASE } from '../src/policy.js';
 import { classify, topicsFromCategories } from '../src/topics.js';
-import { spread } from '../src/verify.js';
+import { spread, assess } from '../src/verify.js';
+import { cluster } from '../src/cluster.js';
 import { chooseFormats } from '../src/feed.js';
 import { STORY_ID } from '../src/editions.js';
 import { isPublicUrl, isBlockedAddress, fetchPublic, registerImage, imageId } from '../src/images.js';
@@ -174,4 +175,14 @@ test('the published licence table matches the source registry', () => {
   const onDisk = readFileSync(new URL('../docs/SOURCES.md', import.meta.url), 'utf8');
   assert.equal(onDisk, sourcesDoc(), 'run `npm run sources-doc` after changing sources');
   for (const s of ACTIVE_SOURCES) assert.ok(onDisk.includes(s.name), `${s.name} is listed`);
+});
+
+test('advice and how-to posts from an official feed are not treated as news', () => {
+  for (const t of ['Martyn’s Law: now is the time to prepare', 'How to apply for the winter fuel payment', 'What you need to know about the new border checks', 'Getting ready for Making Tax Digital', 'Tips for staying safe online this Christmas']) assert.match(t, ROUTINE_RELEASE, t);
+  for (const t of ['Federal Reserve issues FOMC statement', 'New law bans disposable vapes from June', 'FDA announces recall of 12,000 infant formula units', 'Court rules on how to count postal ballots', 'Regulator prepares new rules for banks']) assert.doesNotMatch(t, ROUTINE_RELEASE, t);
+  const item = (title, summary) => toArticle({ title, summary, url: 'https://www.gov.uk/government/news/' + title.length, publishedAt: now - 60000 }, src('govuk-news'), now);
+  const advice = cluster([item('Martyn’s Law: now is the time to prepare', 'The regulator’s executive director updates on how premises and events should get ready for the new legislation.')]).map((c) => assess(c, now))[0];
+  assert.equal(advice.status, 'excluded');
+  const news = cluster([item('New law bans disposable vapes from June', 'The government has laid legislation before Parliament banning the sale of disposable vapes in England from June.')]).map((c) => assess(c, now))[0];
+  assert.equal(news.status, 'official');
 });
