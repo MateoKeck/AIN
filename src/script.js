@@ -28,6 +28,7 @@ export function attributionLine(story) {
   const names = [...new Set(story.citations.map((c) => c.source))];
   if (story.status === 'data') return `Those figures are from ${list(names.slice(0, 3))}.`;
   if (story.status === 'analysis') return `This is an analysis piece from ${names[0]}, and reflects that newsroom’s own reporting.`;
+  if (story.disclosure) return 'This is an A.I.-assisted summary of a public release. It has not been reviewed or endorsed by the organization that published it.';
   if (story.status === 'official') return `That is according to ${list(names.slice(0, 2))}, in its own announcement.`;
   if (story.status === 'confirmed') return `Confirmed by ${story.independentSources} independent newsrooms, including ${list(names.slice(0, 2))}.`;
   if (story.independentSources === 1) return `So far this is reported only by ${names[0]}, and has not been confirmed by other newsrooms.`;

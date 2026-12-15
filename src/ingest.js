@@ -49,7 +49,7 @@ export function toArticle(item, src, now = Date.now()) {
     title: item.title, summary, body, image, categories: item.categories || [], author, url,
     publishedAt: Math.min(item.publishedAt ?? now, now), // undated or future-dated items count as "now"
     source: src.name, sourceId: src.id, sourceGroup: src.group, tier: src.tier, topicHints: src.topics,
-    kind: src.kind || 'newsroom', orgType: src.orgType || null, topicLock: !!src.lock,
+    kind: src.kind || 'newsroom', orgType: src.orgType || null, topicLock: !!src.lock, form: src.form || null, disclosure: src.disclosure || null,
     license: p.license || null, licenseUrl: p.licenseUrl || null, attribution: p.attribution || null,
   };
 }
@@ -67,7 +67,9 @@ export async function ingestAll({ now = Date.now(), sources = ACTIVE_SOURCES } =
     if (r.status !== 'fulfilled') { report.push({ id: src.id, ok: false, error: String(r.reason?.message || r.reason) }); return; }
     const maxAge = (src.maxAgeHours || DEFAULT_MAX_AGE_HOURS) * 3600 * 1000;
     let kept = 0;
-    for (const it of r.value.slice(0, 40)) {
+    const cap = src.maxItems || 40;
+    for (const it of r.value.slice(0, 60)) {
+      if (kept >= cap) break;
       const a = toArticle(it, src, now);
       if (!a || seen.has(a.url) || now - a.publishedAt > maxAge) continue;
       seen.add(a.url);

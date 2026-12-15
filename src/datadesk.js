@@ -23,7 +23,7 @@ export const DATA_SOURCES = {
   },
   ecb: {
     name: 'European Central Bank', group: 'ecb', license: 'Free reuse with attribution (ECB)', checkedOn: CHECKED,
-    licenseUrl: 'https://www.ecb.europa.eu/services/disclaimer/html/index.en.html',
+    licenseUrl: 'https://www.ecb.europa.eu/services/using-our-site/disclaimer/html/index.en.html',
     page: 'https://www.ecb.europa.eu/stats/policy_and_exchange_rates/euro_reference_exchange_rates/html/index.en.html',
     url: () => 'https://www.ecb.europa.eu/stats/eurofxref/eurofxref-hist-90d.xml',
   },

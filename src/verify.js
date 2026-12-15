@@ -166,11 +166,13 @@ export function assess(cluster, now = Date.now()) {
   const direct = arts.every((a) => a.kind === 'official');
   if (direct) {
     const names = [...new Set(arts.map((a) => a.source))].join(' and ');
-    const what = { government: 'a government body', advocacy: 'an advocacy organization presenting its own position', research: 'a research organization' }[arts[0].orgType] || 'the organization itself';
+    const what = { government: 'a government body', advocacy: 'an advocacy organization presenting its own position', research: 'a research organization', journal: 'a peer-reviewed journal (the study’s own summary)' }[arts[0].orgType] || 'the organization itself';
+    // Some publishers (NASA) do not allow AI output to be attributed to them: use their required disclosure instead.
+    const disclosure = arts.find((a) => a.disclosure)?.disclosure || null;
     status = arts.every((a) => ROUTINE_RELEASE.test(a.title)) ? 'excluded' : 'official';
     checks.length = 0;
     checks.push(
-      { name: 'Direct from source', pass: true, major: false, detail: 'published by the organization itself', reader: `Published directly by ${names}, ${what}` },
+      { name: 'Direct from source', pass: true, major: false, detail: 'published by the organization itself', reader: disclosure || `Published directly by ${names}, ${what}` },
       { name: 'Independent reporting', pass: false, info: true, major: false, detail: 'no newsroom coverage yet', reader: 'Not independently reported by a newsroom; this is the organization’s own account' },
     );
   }
@@ -208,7 +210,7 @@ export function assess(cluster, now = Date.now()) {
 
   const round = (x) => Math.round(x * 100) / 100;
   return {
-    ...cluster, status, direct, analysis, isMajor, independent, bestTier, newest, topics, importance, checks, warnings, conflicts,
+    ...cluster, status, direct, analysis, disclosure: arts.find((a) => a.disclosure)?.disclosure || null, isMajor, independent, bestTier, newest, topics, importance, checks, warnings, conflicts,
     scores: { impact: round(impact), consequence: round(consequence), coverage: round(coverage), verification: round(verification), timeSensitivity: round(timeSensitivity), novelty: round(recency), primaryAnchor: round(primaryAnchor), anonymousRatio: round(anonymousRatio) },
   };
 }
