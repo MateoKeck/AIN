@@ -90,6 +90,7 @@ button { cursor: pointer; -webkit-tap-highlight-color: transparent; }
   .tabs .icon { font-size: 17px; }
 }
 .banner { background: var(--warn); color: var(--bg); font: 600 13px var(--sans); padding: 8px var(--gutter); text-align: center; }
+.banner .text-btn { color: inherit; padding: 0 2px; text-decoration-color: currentColor; }
 .loading, .empty { text-align: center; color: var(--muted); font: 15px var(--sans); padding: 72px var(--gutter); }
 .empty .primary { margin-top: 12px; }
 .toast { position: fixed; left: 50%; bottom: calc(var(--tabs) + var(--mini) + 18px + env(safe-area-inset-bottom)); transform: translateX(-50%); z-index: 80; max-width: calc(100vw - 32px); background: var(--ink); color: var(--bg); padding: 10px 16px; border-radius: 10px; font: 600 13px var(--sans); box-shadow: var(--shadow); }

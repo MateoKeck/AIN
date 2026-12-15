@@ -107,6 +107,17 @@ function switchTab(tab, { push = true } = {}) {
 }
 
 // ---- data -------------------------------------------------------------------
+/** Put an edition on the page: the dateline, the banner and the newspaper itself. */
+function drawEdition(edition) {
+  const built = edition.generatedAt || Date.now();
+  $('dateline').textContent = new Date(built).toLocaleDateString(undefined, { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' });
+  $('updated').textContent = `Updated ${ago(built)}`;
+  $('banner').hidden = !edition.stale;
+  document.body.classList.toggle('stale', !!edition.stale);
+  if (edition.stale) $('banner').textContent = `News sources are unreachable. Showing the last edition, built ${ago(built)}.`;
+  renderRead(edition, ctx);
+}
+
 /** Fetch the edition and draw the newspaper. Throws if it cannot be loaded. */
 const editions = requestOrder();
 async function fetchEdition({ cleared = false } = {}) {
@@ -118,8 +129,15 @@ async function fetchEdition({ cleared = false } = {}) {
   try {
     edition = await api('/api/edition?' + prefs.query());
   } catch (e) {
-    // The page says so only when it has no edition and no other request can still bring one.
-    if (e.message !== 'sign in required' && editions.fail(mine)) {
+    // The page reacts only when it was cleared and no other request can still fill it.
+    const then = e.message === 'sign in required' ? null : editions.fail(mine);
+    if (then === 'restore') {
+      // The edition that was on the page comes back, with a line saying the update failed.
+      drawEdition(state.edition);
+      $('banner').replaceChildren('Could not update your edition. Showing the one you had. ', h('button', { type: 'button', class: 'text-btn', onclick: loadEdition }, 'Try again'));
+      $('banner').hidden = false;
+      document.body.classList.add('stale');
+    } else if (then === 'notice') {
       $('app').replaceChildren(h('div', { class: 'empty' }, h('p', {}, 'Could not load your edition. Check your connection and try again.'), h('button', { type: 'button', class: 'primary', onclick: loadEdition }, 'Try again')));
     }
     e.request = true; // the request failed (as opposed to drawing its answer)
@@ -128,13 +146,7 @@ async function fetchEdition({ cleared = false } = {}) {
   if (!editions.claim(mine)) return false;
   state.edition = edition;
   state.stories = new Map([...edition.front, ...(edition.developing || []), ...(edition.data || []), ...edition.sections.flatMap((s) => s.stories)].map((s) => [s.id, s]));
-  const built = edition.generatedAt || Date.now();
-  $('dateline').textContent = new Date(built).toLocaleDateString(undefined, { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' });
-  $('updated').textContent = `Updated ${ago(built)}`;
-  $('banner').hidden = !edition.stale;
-  document.body.classList.toggle('stale', !!edition.stale);
-  if (edition.stale) $('banner').textContent = `News sources are unreachable. Showing the last edition, built ${ago(built)}.`;
-  renderRead(edition, ctx);
+  drawEdition(edition);
   return true;
 }
 

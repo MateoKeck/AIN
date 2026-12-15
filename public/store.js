@@ -31,9 +31,12 @@ export const prefs = {
  *                       later has drawn already. So the latest answer wins whichever arrives
  *                       first, and an earlier answer is still used while a later request is out,
  *                       or when that one fails.
- *   fail(n)             request n failed: should the page say so? Only when the page is empty and
- *                       no other request is still out that could fill it. A failure never
- *                       replaces an edition, and never hides one that is still on its way.
+ *   fail(n)             request n failed: what should the page do? Nothing (null) while it
+ *                       shows an edition or another request is still out that could fill it.
+ *                       Otherwise 'restore' when an edition was drawn before the page was
+ *                       cleared (put it back and say the update failed), or 'notice' when there
+ *                       has never been one. A failure never replaces an edition for good, and
+ *                       never hides one that is still on its way.
  */
 export function requestOrder() {
   let started = 0;
@@ -43,7 +46,13 @@ export function requestOrder() {
   return {
     start({ cleared = false } = {}) { if (cleared) empty = true; out.add(++started); return started; },
     claim(n) { out.delete(n); if (n < drawn) return false; drawn = n; empty = false; return true; },
-    fail(n) { out.delete(n); return empty && out.size === 0; },
+    fail(n) {
+      out.delete(n);
+      if (!empty || out.size) return null;
+      if (!drawn) return 'notice';
+      empty = false; // the earlier edition goes back on the page
+      return 'restore';
+    },
   };
 }
 

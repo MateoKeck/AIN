@@ -22,7 +22,7 @@ test('overlapping requests: an earlier answer is used when the later request fai
   const order = requestOrder();
   const older = order.start({ cleared: true });
   const newer = order.start();
-  assert.equal(order.fail(newer), false, 'the later request fails: no notice, the earlier one is still out');
+  assert.equal(order.fail(newer), null, 'the later request fails: nothing to do, the earlier one is still out');
   assert.equal(order.claim(older), true, 'and its answer is drawn: the page is not left without an edition');
 });
 
@@ -31,22 +31,36 @@ test('overlapping requests: a failed reload does not hide an edition that is sti
   const order = requestOrder();
   const first = order.start({ cleared: true });
   const second = order.start({ cleared: true });
-  assert.equal(order.fail(second), false, 'no notice while the first load can still succeed');
+  assert.equal(order.fail(second), null, 'no notice while the first load can still succeed');
   assert.equal(order.claim(first), true, 'the first load answers and is drawn');
 
   // The same, but the first load fails too: now the page has to say so.
   const both = requestOrder();
   const a = both.start({ cleared: true });
   const b = both.start({ cleared: true });
-  assert.equal(both.fail(b), false);
-  assert.equal(both.fail(a), true, 'nothing is left that could fill the page');
+  assert.equal(both.fail(b), null);
+  assert.equal(both.fail(a), 'notice', 'nothing is left that could fill the page');
 });
 
-test('overlapping requests: a failure puts a notice on an empty page only', () => {
+test('overlapping requests: with no edition yet, a failed load puts a notice on the page', () => {
   const order = requestOrder();
-  assert.equal(order.fail(order.start({ cleared: true })), true, 'the only load failed and the page is empty');
+  assert.equal(order.fail(order.start({ cleared: true })), 'notice', 'the only load failed and there has never been an edition');
   assert.equal(order.claim(order.start({ cleared: true })), true, 'trying again works');
-  assert.equal(order.fail(order.start()), false, 'a background refresh that fails leaves the edition alone');
+});
+
+test('overlapping requests: a failed reload brings back the edition that was on the page', () => {
+  const order = requestOrder();
+  assert.equal(order.claim(order.start({ cleared: true })), true, 'the first load is drawn');
+  // Preferences are saved: the page is cleared for a full reload, and that reload fails.
+  assert.equal(order.fail(order.start({ cleared: true })), 'restore', 'the edition goes back, it is not replaced by a notice');
+  assert.equal(order.fail(order.start()), null, 'and a background refresh failing after that changes nothing');
+  assert.equal(order.claim(order.start({ cleared: true })), true, 'the next reload is drawn as usual');
+});
+
+test('overlapping requests: a background refresh that fails leaves the edition alone', () => {
+  const order = requestOrder();
+  assert.equal(order.claim(order.start({ cleared: true })), true);
+  assert.equal(order.fail(order.start()), null);
 });
 
 test('overlapping requests: a late failure does not replace a newer answer', () => {
@@ -54,6 +68,6 @@ test('overlapping requests: a late failure does not replace a newer answer', () 
   const older = order.start({ cleared: true });
   const newer = order.start();
   assert.equal(order.claim(newer), true);
-  assert.equal(order.fail(older), false, 'the earlier request failing afterwards may not put its notice on the page');
+  assert.equal(order.fail(older), null, 'the earlier request failing afterwards may not put its notice on the page');
   assert.equal(order.claim(order.start()), true, 'and the next request is unaffected');
 });
