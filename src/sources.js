@@ -74,7 +74,8 @@ const CHECKED2 = '2026-12-15'; // second research pass: every licence page below
 const PD = 'Public domain (U.S. government work)';
 const OGL = 'Open Government Licence v3.0';
 const OGL_URL = 'https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/';
-const ok = (license, licenseUrl, attribution, extra = {}) => ({ status: 'authorized', license, licenseUrl, attribution, images: false, checkedOn: CHECKED, ...extra });
+// fullText: the licence allows the article text itself to be reproduced and adapted (public domain, CC BY, OGL).
+const ok = (license, licenseUrl, attribution, extra = {}) => ({ status: 'authorized', license, licenseUrl, attribution, fullText: true, images: false, checkedOn: CHECKED, ...extra });
 const ok2 = (license, licenseUrl, attribution, extra = {}) => ok(license, licenseUrl, attribution, { checkedOn: CHECKED2, ...extra });
 const pending = (note) => ({ status: 'pending', note });
 // NASA's media guidelines forbid attributing AI output to NASA ("according to NASA"), but allow a

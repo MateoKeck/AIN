@@ -57,20 +57,33 @@ function fitText(c, text, maxWidth) {
 
 export class Broadcast {
   /** @param {HTMLCanvasElement} canvas */
-  constructor(canvas, { brand = 'AINA', layout = 'landscape' } = {}) {
+  /**
+   * @param {HTMLCanvasElement} canvas
+   * @param {{brand?: string, layout?: 'landscape'|'portrait', height?: number, scale?: number}} opts
+   *   height: portrait only, 900..1280 design pixels, so a clip can fill whatever shape its card has.
+   *   scale: backing-store multiplier (1.5 = 1920x1080 for the landscape broadcast).
+   */
+  constructor(canvas, { brand = 'AINA', layout = 'landscape', height = 0, scale = 1 } = {}) {
     this.canvas = canvas;
     this.c = canvas.getContext('2d');
     this.brand = brand;
-    this.layout = layout;
-    [this.W, this.H] = SIZES[layout] || SIZES.landscape;
-    canvas.width = this.W;
-    canvas.height = this.H;
     this.scene = null;
     this.sceneAt = 0;
-    this.images = new Map(); // url -> HTMLImageElement | 'failed'
-    this.landLayer = null;
+    this.images = new Map(); // url -> HTMLImageElement | null (loading) | 'failed'
     this.tickerX = 0;
     this.lastNow = 0;
+    this.setSize(layout, height, scale);
+  }
+
+  setSize(layout = this.layout, height = 0, scale = this.scale || 1) {
+    this.layout = SIZES[layout] ? layout : 'landscape';
+    this.scale = Math.max(0.5, Math.min(2, scale));
+    const [w, h] = SIZES[this.layout];
+    this.W = w;
+    this.H = this.layout === 'portrait' && height ? Math.max(900, Math.min(1280, Math.round(height))) : h;
+    const cw = Math.round(this.W * this.scale), ch = Math.round(this.H * this.scale);
+    if (this.canvas.width !== cw) this.canvas.width = cw;
+    if (this.canvas.height !== ch) this.canvas.height = ch;
   }
 
   /** Show a new scene. `now` is the clock used for animation (seconds). */
@@ -97,6 +110,10 @@ export class Broadcast {
     const dt = Math.min(0.1, Math.max(0, now - this.lastNow));
     this.lastNow = now;
     const color = STATUS_COLORS[s?.status?.kind] || STATUS_COLORS.none;
+    frame = { ...frame, now };
+    c.setTransform(this.scale, 0, 0, this.scale, 0, 0);
+    c.globalAlpha = 1;
+    c.textAlign = 'left';
 
     this.#background(now, color);
     if (!s) return;
@@ -225,7 +242,7 @@ export class Broadcast {
     const c = this.c, { W, H } = this;
     const portrait = this.layout === 'portrait';
     const P = portrait ? 40 : 48;
-    const panel = portrait ? { x: P, y: 104, w: W - 2 * P, h: 430 } : { x: 760, y: 100, w: W - 760 - P, h: 452 };
+    const panel = portrait ? { x: P, y: 104, w: W - 2 * P, h: Math.round(H * 0.336) } : { x: 760, y: 100, w: W - 760 - P, h: 452 };
     const text = portrait ? { x: P, y: panel.y + panel.h + 44, w: W - 2 * P, bottom: H - 190 } : { x: P, y: 118, w: 760 - P - 44, bottom: 560 };
 
     // Kicker.
@@ -241,9 +258,10 @@ export class Broadcast {
     let size = portrait ? 50 : 54, lines = [];
     for (; size >= 32; size -= 4) {
       c.font = `700 ${size}px ${SERIF}`;
-      lines = wrapLines(c, s.headline, text.w, portrait ? 5 : 4);
+      const maxLines = portrait ? (H >= 1180 ? 5 : 4) : 4;
+      lines = wrapLines(c, s.headline, text.w, maxLines);
       const cut = lines.at(-1)?.endsWith('…');
-      if (!cut && lines.length <= (portrait ? 5 : size > 44 ? 3 : 4)) break;
+      if (!cut && lines.length <= (portrait ? maxLines : size > 44 ? 3 : 4)) break;
     }
     const lh = Math.round(size * 1.14);
     let y = text.y + 30 + size;
@@ -488,6 +506,17 @@ export class Broadcast {
     c.restore();
   }
 
+  /** A small moving level meter: shows that a voice is speaking (it is not a real audio analysis). */
+  #voiceBars(x, y, frame, color) {
+    const c = this.c;
+    c.fillStyle = color;
+    for (let i = 0; i < 5; i++) {
+      const lvl = frame.paused ? 0.18 : 0.25 + 0.75 * Math.abs(Math.sin(frame.now * (5.1 + i * 1.7) + i * 1.3) * Math.cos(frame.now * 2.3 + i));
+      const bh = 4 + lvl * 16;
+      roundRect(c, x + i * 7, y - bh / 2, 4, bh, 2); c.fill();
+    }
+  }
+
   // ---- lower third, ticker, portrait footer ---------------------------------------------
   #lowerThird(s, t, frame, color) {
     const c = this.c, { W } = this;
@@ -505,7 +534,7 @@ export class Broadcast {
     c.fillRect(x + 28 + lw + 16, y + 18, 1, h - 36);
     c.fillStyle = '#fff';
     c.font = `600 20px ${SANS}`;
-    c.fillText(fitText(c, s.lowerText || s.headline || '', w - lw - 190), x + 28 + lw + 34, y + h / 2 + 1);
+    c.fillText(fitText(c, s.lowerText || s.headline || '', w - lw - 230), x + 28 + lw + 34, y + h / 2 + 1);
     if (s.count) {
       c.textAlign = 'right';
       c.fillStyle = 'rgba(255,255,255,0.6)';
@@ -513,6 +542,7 @@ export class Broadcast {
       c.fillText(`${s.index} / ${s.count}`, x + w - 20, y + h / 2 + 1);
       c.textAlign = 'left';
     }
+    this.#voiceBars(x + w - (s.count ? 116 : 58), y + h / 2, frame, color);
     // Segment progress.
     c.fillStyle = 'rgba(255,255,255,0.12)';
     c.fillRect(x + 8, y + h - 3, w - 16, 3);
@@ -548,11 +578,11 @@ export class Broadcast {
   #portraitFoot(s, frame, color) {
     const c = this.c, { W, H } = this;
     const P = 40, y = H - 150;
-    if (s.kind === 'story' && s.visual && s.visual.type !== 'headline') { /* status already shown in the panel strip */ }
     c.textBaseline = 'alphabetic';
     c.fillStyle = color;
     c.font = `800 17px ${SANS}`;
-    c.fillText(fitText(c, (s.status?.text || '').toUpperCase(), W - 2 * P), P, y);
+    c.fillText(fitText(c, (s.status?.text || '').toUpperCase(), W - 2 * P - 60), P, y);
+    this.#voiceBars(W - P - 34, y - 6, frame, color);
     c.fillStyle = 'rgba(255,255,255,0.6)';
     c.font = `500 17px ${SANS}`;
     c.fillText(fitText(c, s.kind === 'story' ? 'Sources: ' + (s.sources || []).slice(0, 3).join(', ') : '', W - 2 * P), P, y + 30);

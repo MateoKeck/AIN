@@ -42,7 +42,7 @@ export function toArticle(item, src, now = Date.now()) {
   const author = item.author && item.author !== src.name && !/^(fda|staff)$/i.test(item.author) ? item.author : null;
   const p = src.permission || {};
   // Full text and images are kept only where the source's licence covers them.
-  const body = p.fullText !== false && item.content ? item.content.slice(0, MAX_BODY) : '';
+  const body = p.fullText === true && item.content ? item.content.slice(0, MAX_BODY) : ''; // explicit opt-in, like images
   const image = p.images && item.image && cleanUrl(item.image.url)
     ? { url: cleanUrl(item.image.url), alt: item.image.alt || '', credit: p.images.credit || p.attribution || src.name, license: p.images.license || p.license || null }
     : null;

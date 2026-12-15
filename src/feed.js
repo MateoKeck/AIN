@@ -36,8 +36,9 @@ export function chooseFormats(stories, { visual = 'balanced' } = {}) {
   const textOnly = visual === 'text';
   return stories.map((story, i) => {
     const v = story.media?.visual?.type;
-    if (v === 'chart') return { story, format: 'chart', why: 'Best shown as a chart' };
-    if (v === 'map') return { story, format: 'map', why: 'Best shown on a map' };
+    // "Mostly reading" means no graphics at all: data stories then fall through to a written card.
+    if (!textOnly && v === 'chart') return { story, format: 'chart', why: 'Best shown as a chart' };
+    if (!textOnly && v === 'map') return { story, format: 'map', why: 'Best shown on a map' };
     if (videoLeft > 0 && (i === 0 || story.major)) { videoLeft--; return { story, format: 'video', why: i === 0 ? 'Today’s top story' : 'A major story' }; }
     if (story.media?.image && !textOnly) return { story, format: 'photo', why: 'Licensed imagery is available for this story' };
     if (!textOnly && story.media?.numbers?.length) return { story, format: 'numbers', why: 'The key facts are figures' };

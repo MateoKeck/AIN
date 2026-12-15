@@ -31,7 +31,7 @@ const CATEGORY_HINTS = [
   [/\b(climate|environment|energy|biodiversity|wildlife|weather|disaster)/i, 'climate'],
   [/\b(sport|football|soccer|olympic|basketball|tennis|cricket|rugby)/i, 'sports'],
   [/\b(culture|arts?\b|film|music|entertainment|literature|books?|tv\b|media)/i, 'entertainment'],
-  [/\b(united states|u\.s\.|usa|north america)\b/i, 'us'],
+  [/\b(united states|usa|north america)\b|\bu\.s\.(?!\w)/i, 'us'],
   [/\b(world|international|africa|asia|europe|latin america|middle east|caribbean|oceania)/i, 'world'],
 ];
 export function topicsFromCategories(categories = []) {
@@ -60,7 +60,11 @@ export function classify(text, hints = [], { allowed = null, categories = [] } =
     if (s > 0) scores[topic] = s;
   }
   const ranked = Object.entries(scores).sort((a, b) => b[1] - a[1]);
-  if (!ranked.length) return hints.length ? [{ topic: hints[0], score: 1 }] : [{ topic: 'world', score: 0.1 }];
+  if (!ranked.length) {
+    // Nothing matched: fall back to the source's own beat, but never outside the allowed list.
+    const pick = hints.find((h) => !allowed || allowed.includes(h)) || (allowed && allowed[0]);
+    return pick ? [{ topic: pick, score: 1 }] : [{ topic: 'world', score: 0.1 }];
+  }
   const top = ranked[0][1];
   return ranked.filter(([, s], i) => i === 0 || s >= Math.max(1.5, top * 0.6)).slice(0, 3).map(([topic, score]) => ({ topic, score }));
 }

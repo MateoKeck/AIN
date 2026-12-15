@@ -115,14 +115,17 @@ export function narrationFor(story, generate) {
   const r = db.stories[story.id];
   if (!r) return generate().then((n) => n.text);
   const n = r.narration;
-  const usable = n && n.version === r.version && (n.generatedBy === 'claude' || !llmEnabled() || Date.now() - n.generatedAt < LIBRARY.retryFailedAfterMs);
+  // A script belongs to one revision of the text. The version only changes when the facts do, so
+  // a same-facts rewrite is told apart by the time the text was written.
+  const textAt = r.body?.generatedAt || 0;
+  const usable = n && n.version === r.version && (n.textAt ?? textAt) === textAt && (n.generatedBy === 'claude' || !llmEnabled() || Date.now() - n.generatedAt < LIBRARY.retryFailedAfterMs);
   if (usable) { meter.cache('narration', true); return Promise.resolve(n.text); }
-  const key = 'n|' + story.id + '|' + r.version;
+  const key = 'n|' + story.id + '|' + r.version + '|' + textAt;
   if (inflight.has(key)) { meter.cache('narration', true); return inflight.get(key); }
   meter.cache('narration', false);
   const p = generate().then((out) => {
-    r.narration = { text: out.text, generatedBy: out.generatedBy, version: r.version, generatedAt: Date.now() };
-    touch();
+    // If the text was rewritten while this script was being written, the script is for the old text: don't keep it.
+    if ((r.body?.generatedAt || 0) === textAt) { r.narration = { text: out.text, generatedBy: out.generatedBy, version: r.version, textAt, generatedAt: Date.now() }; touch(); }
     return out.text;
   }).finally(() => inflight.delete(key));
   inflight.set(key, p);

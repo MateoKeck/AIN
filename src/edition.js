@@ -48,6 +48,12 @@ function openingParagraphs(body, maxChars = MAX_EXCERPT_CHARS, maxParas = 6) {
     out.push(p);
     used += p.length;
   }
+  if (!out.length) {
+    // One very long opening block: take whole sentences from it instead of returning nothing.
+    let text = '';
+    for (const s of splitSentences(body)) { if (text.length + s.length + 1 > maxChars) break; text += (text ? ' ' : '') + s; }
+    return text;
+  }
   return out.join('\n\n');
 }
 

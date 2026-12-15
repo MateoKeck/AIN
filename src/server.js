@@ -63,7 +63,8 @@ async function login(req, res) {
 }
 
 function sendAudio(req, res, buf, mime = 'audio/mpeg', extra = {}) {
-  const headers = { 'content-type': mime, ...extra, 'accept-ranges': 'bytes', 'cache-control': 'private, max-age=31536000, immutable' };
+  // Segment audio is content-addressed, so it can be cached forever; callers (the daily episode) may override.
+  const headers = { 'content-type': mime, 'accept-ranges': 'bytes', 'cache-control': 'private, max-age=31536000, immutable', ...extra };
   const m = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range || '');
   if (!m || (!m[1] && !m[2])) return send(req, res, 200, { ...headers, 'content-length': buf.length }, buf);
   let start = m[1] ? Number(m[1]) : Math.max(0, buf.length - Number(m[2]));
