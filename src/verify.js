@@ -1,0 +1,243 @@
+// Verification + ranking. Every decision is computed from named parameters
+// (see policy.js) and returned with its evidence so it can be audited in the UI.
+//
+// Two independent questions are scored:
+//   VERIFICATION  - is it true?   origins, tier, primary-source anchoring,
+//                                 claim/figure agreement, attribution quality
+//   RELEVANCE     - does it matter? impact, consequence, coverage, time sensitivity, novelty
+//
+// Status:
+//   confirmed  - passes the gate (standard, or the stricter MAJOR gate)
+//   developing - reportable but failed one or more checks; shown with warnings
+//   excluded   - never shown
+import { TIER_WEIGHT } from './sources.js';
+import { classify } from './topics.js';
+import { ROUTINE_RELEASE } from './policy.js';
+import { POLICY, IMPACT_TERMS, CONSEQUENCE_TERMS, TIME_SENSITIVE, PRIMARY_ANCHORS, ANONYMOUS_MARKERS, WIRE_MARKERS } from './policy.js';
+
+const clamp = (x, lo = 0, hi = 1) => Math.max(lo, Math.min(hi, x));
+const textOf = (a) => `${a.title}. ${a.summary || ''}`;
+
+// ---- signal extraction ----------------------------------------------------
+
+/** Origin = who actually produced the reporting. Syndicated wire copy collapses to one origin. */
+export function originOf(a) {
+  if (a.kind === 'official') return a.sourceGroup; // an organization's own release is its own origin
+  for (const w of WIRE_MARKERS) if (w.re.test(textOf(a))) return w.origin;
+  return a.sourceGroup;
+}
+
+const UNIT_ALIASES = { dead: 'deaths', deaths: 'deaths', death: 'deaths', killed: 'deaths', injured: 'injured', missing: 'missing', casualties: 'casualties', people: 'people', percent: '%', '%': '%', million: 'million', billion: 'billion', points: 'points', votes: 'votes' };
+const FIGURE_RE = /(\d[\d,]*(?:\.\d+)?)\s*(%|percent|million|billion|dead|deaths?|killed|injured|missing|casualties|points|votes)\b/gi;
+const NUMBER_FIRST_UNIT = /(?:kill(?:s|ed|ing)|injur(?:es|ed|ing))\s+(?:at least\s+|about\s+|more than\s+)?(\d[\d,]*)/gi;
+
+export function figuresOf(text) {
+  const out = []; // [unit, number]
+  let m;
+  FIGURE_RE.lastIndex = 0;
+  while ((m = FIGURE_RE.exec(text))) out.push([UNIT_ALIASES[m[2].toLowerCase()] || m[2].toLowerCase(), Number(m[1].replace(/,/g, ''))]);
+  NUMBER_FIRST_UNIT.lastIndex = 0;
+  while ((m = NUMBER_FIRST_UNIT.exec(text))) out.push([/inj/i.test(m[0]) ? 'injured' : 'deaths', Number(m[1].replace(/,/g, ''))]);
+  return out;
+}
+
+/** Compare figures across independent origins; disagreement on the same unit is a conflict. */
+export function figureConflicts(articles) {
+  const byOrigin = new Map(); // origin -> Map(unit -> Set(numbers))
+  for (const a of articles) {
+    const o = originOf(a);
+    const units = byOrigin.get(o) || new Map();
+    for (const [u, n] of figuresOf(textOf(a))) (units.get(u) || units.set(u, new Set()).get(u)).add(n);
+    byOrigin.set(o, units);
+  }
+  const unitsSeen = new Set([...byOrigin.values()].flatMap((m) => [...m.keys()]));
+  const conflicts = [];
+  for (const u of unitsSeen) {
+    const sets = [...byOrigin.values()].map((m) => m.get(u)).filter(Boolean);
+    if (sets.length < 2) continue;
+    let disagree = false;
+    for (let i = 0; i < sets.length && !disagree; i++)
+      for (let j = i + 1; j < sets.length; j++) if (![...sets[i]].some((n) => sets[j].has(n))) { disagree = true; break; }
+    if (disagree) conflicts.push({ unit: u, values: [...new Set(sets.flatMap((s) => [...s]))].sort((a, b) => a - b) });
+  }
+  return conflicts;
+}
+
+function bestMatchWeight(terms, text) {
+  let hits = [];
+  for (const t of terms) if (t.re.test(text)) hits.push(t.w);
+  if (!hits.length) return 0;
+  hits.sort((a, b) => b - a);
+  return clamp(hits[0] + 0.05 * (hits.length - 1));
+}
+
+// ---- assessment -------------------------------------------------------------
+
+export function assess(cluster, now = Date.now()) {
+  const arts = cluster.articles;
+  const text = arts.map(textOf).join(' ');
+
+  // Independent origins (ownership groups, with wire copy collapsed).
+  const origins = new Map(); // origin -> best tier
+  for (const a of arts) {
+    const o = originOf(a);
+    const cur = origins.get(o);
+    if (cur === undefined || a.tier < cur) origins.set(o, a.tier);
+  }
+  const independent = origins.size;
+  const bestTier = Math.min(...origins.values());
+
+  // Primary-source anchoring and attribution quality, per distinct origin.
+  const anchoredOrigins = new Set();
+  const anonOrigins = new Set();
+  for (const a of arts) {
+    const o = originOf(a);
+    if (a.kind === 'official' || PRIMARY_ANCHORS.some((re) => re.test(textOf(a)))) anchoredOrigins.add(o);
+    if (ANONYMOUS_MARKERS.test(textOf(a))) anonOrigins.add(o);
+  }
+  const primaryAnchor = anchoredOrigins.size / independent;
+  const anonymousRatio = anonOrigins.size / independent;
+  const conflicts = figureConflicts(arts);
+
+  // Relevance parameters.
+  const newest = Math.max(...arts.map((a) => a.publishedAt || 0));
+  const ageH = Math.max(0, (now - newest) / 3.6e6);
+  const recency = Math.pow(0.5, ageH / POLICY.recencyHalfLifeHours);
+  const topics = classify(text, arts.flatMap((a) => a.topicHints || []));
+  // Impact: headline counts fully, body is discounted, then averaged across the cluster
+  // so a stray keyword in one summary cannot make a story "major".
+  const I = POLICY.impact;
+  const perArticle = arts.map((a) => Math.max(bestMatchWeight(IMPACT_TERMS, a.title), I.bodyDiscount * bestMatchWeight(IMPACT_TERMS, a.summary || '')));
+  let impact = perArticle.reduce((s, x) => s + x, 0) / perArticle.length;
+  const deaths = Math.max(0, ...arts.flatMap((a) => figuresOf(textOf(a))).filter(([u]) => u === 'deaths').map(([, n]) => n));
+  if (!deaths && I.softTopics.includes(topics[0]?.topic)) impact *= I.softTopicFactor;
+  if (deaths >= I.deathTollBonusAt) impact = clamp(impact + I.deathTollBonus);
+  const consequence = bestMatchWeight(CONSEQUENCE_TERMS, text);
+  const coverage = clamp(independent / 5);
+  const timeSensitivity = clamp((TIME_SENSITIVE.test(text) ? 0.5 : 0) + 0.5 * recency);
+
+  // Verification score (how well it stands up).
+  const tierScore = TIER_WEIGHT[bestTier];
+  const verification = clamp(
+    0.35 * clamp(independent / POLICY.major.minIndependentOrigins) +
+    0.2 * tierScore + 0.2 * primaryAnchor + 0.15 * (1 - anonymousRatio) + 0.1 * (conflicts.length ? 0 : 1)
+  );
+
+  // Gate.
+  const isMajor = impact >= POLICY.major.impactThreshold;
+  const std = POLICY.standard;
+  const checks = [];
+  // name/detail are for us (logs, tuning); `reader` is the plain-language line shown in the app.
+  const add = (name, pass, detail, major, [ifPass, ifFail]) => checks.push({ name, pass, detail, major: !!major, reader: pass ? ifPass : ifFail });
+  const figureList = conflicts.map((c) => `${c.unit} (${c.values.join(' vs ')})`).join(', ');
+  const UNNAMED = ['Sources are on the record, not anonymous', 'Relies heavily on unnamed sources or unconfirmed claims'];
+  add('Independent origins', independent >= std.minIndependentOrigins, `${independent} independent origin(s); ${std.minIndependentOrigins}+ needed`, false,
+    [`Reported by ${independent} independent newsrooms`, 'Reported by only one newsroom so far']);
+  add('Reputable source', bestTier <= std.minBestTier, `best source tier ${bestTier}; tier ${std.minBestTier} or better needed`, false,
+    ['Includes a newsroom with a strong track record', 'No well-established newsroom has reported this yet']);
+  if (isMajor) {
+    const m = POLICY.major;
+    add('Major: 3+ independent origins', independent >= m.minIndependentOrigins, `${independent} of ${m.minIndependentOrigins} required`, true,
+      [`Meets our higher bar for major news: ${m.minIndependentOrigins} or more independent newsrooms`, `Major news needs ${m.minIndependentOrigins} independent newsrooms to confirm; this has ${independent}`]);
+    add('Major: top-tier source', !m.requireTier1 || bestTier === 1, `best tier ${bestTier}; tier 1 required`, true,
+      ['Reported by one of our most reliable sources', 'Not yet reported by one of our most reliable sources']);
+    add('Major: primary-source anchor', primaryAnchor >= m.minPrimaryAnchor, `${Math.round(primaryAnchor * 100)}% of sources cite an official statement, filing, data or named source; ${m.minPrimaryAnchor * 100}% required`, true,
+      ['Cites an official statement, document, data or named source', 'Most reports do not yet cite an official statement, document or named source']);
+    add('Major: figures agree', m.allowFigureConflicts || !conflicts.length, conflicts.length ? `sources disagree on ${figureList}` : 'no conflicting figures', true,
+      ['Sources agree on the key numbers', `Sources disagree on the numbers: ${figureList}`]);
+    add('Major: attribution is on the record', anonymousRatio <= m.maxAnonymousRatio, `${Math.round(anonymousRatio * 100)}% of sources rely on unnamed or hedged attribution; max ${m.maxAnonymousRatio * 100}%`, true, UNNAMED);
+  } else if (anonymousRatio > 0.5) {
+    add('Attribution is on the record', false, `${Math.round(anonymousRatio * 100)}% of sources rely on unnamed or hedged attribution`, false, UNNAMED);
+  }
+
+  // confirmed = every check passes; developing = reputable but failed a check; else excluded.
+  let status = checks.every((c) => c.pass) ? 'confirmed' : bestTier <= std.minBestTier ? 'developing' : 'excluded';
+
+  // Direct-from-source stories (an agency's or organization's own release) are neither
+  // "confirmed by newsrooms" nor "unverified reporting": they get their own honest label.
+  const direct = arts.every((a) => a.kind === 'official');
+  if (direct) {
+    const names = [...new Set(arts.map((a) => a.source))].join(' and ');
+    const what = { government: 'a government body', advocacy: 'an advocacy organization presenting its own position', research: 'a research organization' }[arts[0].orgType] || 'the organization itself';
+    status = arts.every((a) => ROUTINE_RELEASE.test(a.title)) ? 'excluded' : 'official';
+    checks.length = 0;
+    checks.push(
+      { name: 'Direct from source', pass: true, major: false, detail: 'published by the organization itself', reader: `Published directly by ${names}, ${what}` },
+      { name: 'Independent reporting', pass: false, info: true, major: false, detail: 'no newsroom coverage yet', reader: 'Not independently reported by a newsroom; this is the organization’s own account' },
+    );
+  }
+
+  const warnings = [];
+  if (status === 'developing') {
+    // Reader-facing, plain language. A single-source story gets one clear line, not two.
+    if (independent < 2) warnings.push('Reported by only one newsroom so far; not yet confirmed by others.');
+    for (const c of checks) {
+      if (c.pass || (independent < 2 && /independent origins/i.test(c.name))) continue;
+      warnings.push(c.reader + '.');
+    }
+  }
+  if (conflicts.length && status !== 'excluded' && !warnings.some((w) => /disagree/.test(w))) warnings.push(`Reports differ on figures: ${conflicts.map((c) => `${c.unit} ${c.values.join(' vs ')}`).join('; ')}.`);
+
+  const W = POLICY.importanceWeights;
+  const importance = clamp(
+    W.impact * impact + W.consequence * consequence + W.coverage * coverage +
+    W.verification * verification + W.timeSensitivity * timeSensitivity + W.novelty * recency
+  );
+
+  const round = (x) => Math.round(x * 100) / 100;
+  return {
+    ...cluster, status, direct, isMajor, independent, bestTier, newest, topics, importance, checks, warnings, conflicts,
+    scores: { impact: round(impact), consequence: round(consequence), coverage: round(coverage), verification: round(verification), timeSensitivity: round(timeSensitivity), novelty: round(recency), primaryAnchor: round(primaryAnchor), anonymousRatio: round(anonymousRatio) },
+  };
+}
+
+/** Pick the lead (headline) article: best tier, then most recent. */
+export function lead(cluster) {
+  return [...cluster.articles].sort((a, b) => a.tier - b.tier || (b.publishedAt || 0) - (a.publishedAt || 0))[0];
+}
+
+/**
+ * Select stories for a reader.
+ * - front: top confirmed stories overall (never lets anyone live in a bubble)
+ * - developing: top unverified-but-important stories, clearly separated and labeled
+ * - sections: remaining stories in the reader's chosen topics
+ */
+export function select(assessed, { topics = [], interests = [], max = 24, frontPage = 3, developing = 3 } = {}) {
+  // Reader's own interests ("earthquakes", "interest rates"): matching stories get a ranking
+  // boost and a "For You" section, even outside the chosen topics. Importance still leads.
+  const terms = interests.map((t) => ({ t, re: new RegExp('\\b' + t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i') }));
+  const matchOf = (c) => { const text = c.articles.map(textOf).join(' '); return terms.filter((x) => x.re.test(text)).map((x) => x.t); };
+  const ok = assessed.filter((c) => c.status !== 'excluded')
+    .map((c) => { const matched = terms.length ? matchOf(c) : []; return matched.length ? { ...c, matched, rank: c.importance + POLICY.interestBoost } : { ...c, matched, rank: c.importance }; })
+    .sort((a, b) => b.importance - a.importance);
+  const chosen = new Set(topics);
+  // General news: the most important verified or direct-from-source stories, whatever the reader's topics.
+  // An advocacy group's own post can appear in a topic section, but it never leads the general front page.
+  const front = ok.filter((c) => c.status === 'confirmed' || (c.status === 'official' && c.articles.some((a) => a.orgType !== 'advocacy'))).slice(0, frontPage);
+  front.forEach((c) => { c.placement = 'front'; });
+  // The Developing section is reserved for MAJOR stories that failed the stricter bar.
+  // Ordinary single-source stories stay in their topic section with a "Developing" badge.
+  const dev = ok.filter((c) => c.status === 'developing' && c.isMajor).slice(0, developing);
+  dev.forEach((c) => { c.placement = 'developing'; });
+  const taken = new Set([...front, ...dev].map((c) => c.id));
+
+  const forYou = ok.filter((c) => c.matched.length && !taken.has(c.id)).sort((a, b) => b.rank - a.rank).slice(0, 6);
+  for (const c of forYou) { taken.add(c.id); c.placement = 'foryou'; }
+
+  const sections = new Map();
+  for (const c of ok) {
+    if (taken.has(c.id)) continue;
+    const primary = c.topics.find((t) => chosen.has(t.topic));
+    if (!primary) continue;
+    const arr = sections.get(primary.topic) || [];
+    c.placement = primary.topic;
+    arr.push(c);
+    sections.set(primary.topic, arr);
+  }
+  const perSection = Math.max(2, Math.floor((max - frontPage) / Math.max(1, chosen.size)));
+  const out = [];
+  for (const [topic, arr] of sections) out.push({ topic, stories: arr.slice(0, perSection) });
+  out.sort((a, b) => topics.indexOf(a.topic) - topics.indexOf(b.topic));
+  if (forYou.length) out.unshift({ topic: 'foryou', stories: forYou });
+  return { front, developing: dev, sections: out };
+}

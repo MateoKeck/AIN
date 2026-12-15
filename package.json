@@ -1,0 +1,17 @@
+{
+  "name": "daily-edition",
+  "version": "1.0.0-alpha",
+  "description": "One personalized daily news edition, four ways to follow it: Read, Listen, Watch, Scroll",
+  "type": "module",
+  "private": true,
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node src/server.js",
+    "test": "node --test",
+    "check-feeds": "node scripts/check-feeds.js",
+    "costs": "node scripts/costs.js",
+    "admin": "node scripts/admin.js"
+  }
+}

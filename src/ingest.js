@@ -1,0 +1,73 @@
+import { ACTIVE_SOURCES, isAuthorized } from './sources.js';
+import { parseFeed } from './rss.js';
+import { isBlocked } from './library.js';
+
+const DEFAULT_MAX_AGE_HOURS = 72;
+const TRACKING_PARAM = /^(utm_|at_|ref$|cmp$|smid$|partner$|emc$|ocid$|src$|ito$)/i;
+
+/** Accept only http(s) links (a feed must never be able to inject javascript: URLs) and strip tracking params. */
+export function cleanUrl(raw) {
+  try {
+    const u = new URL(String(raw).trim());
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return null;
+    u.hash = '';
+    for (const k of [...u.searchParams.keys()]) if (TRACKING_PARAM.test(k)) u.searchParams.delete(k);
+    return u.toString();
+  } catch {
+    return null;
+  }
+}
+
+export async function fetchFeed(src, timeoutMs = 10000) {
+  const res = await fetch(src.url, {
+    signal: AbortSignal.timeout(timeoutMs),
+    headers: { 'user-agent': 'DailyEditionBot/0.3 (+news aggregator; respects publisher links)', accept: 'application/rss+xml, application/atom+xml, application/xml, text/xml, */*' },
+  });
+  if (!res.ok) throw new Error('HTTP ' + res.status);
+  const items = parseFeed(await res.text());
+  if (!items.length) throw new Error('no items parsed');
+  return items;
+}
+
+/** Stamp a feed item with everything downstream needs to know about where it came from. */
+export function toArticle(item, src, now = Date.now()) {
+  const url = cleanUrl(item.url);
+  if (!url) return null;
+  if (src.include && !src.include.test(url)) return null;                 // e.g. press releases only
+  if (src.exclude && src.exclude.test(item.title)) return null;           // maintenance notices, podcasts, appeals
+  const summary = src.strip ? (item.summary || '').replace(src.strip, '') : item.summary || '';
+  const author = item.author && item.author !== src.name && !/^(fda|staff)$/i.test(item.author) ? item.author : null;
+  const p = src.permission || {};
+  return {
+    title: item.title, summary, author, url,
+    publishedAt: Math.min(item.publishedAt ?? now, now), // undated or future-dated items count as "now"
+    source: src.name, sourceId: src.id, sourceGroup: src.group, tier: src.tier, topicHints: src.topics,
+    kind: src.kind || 'newsroom', orgType: src.orgType || null,
+    license: p.license || null, licenseUrl: p.licenseUrl || null, attribution: p.attribution || null,
+  };
+}
+
+/** Fetch every AUTHORIZED feed in parallel; failures are tolerated and reported. */
+export async function ingestAll({ now = Date.now(), sources = ACTIVE_SOURCES } = {}) {
+  sources = sources.filter(isAuthorized); // belt and braces: an unlicensed source can never be fetched
+  sources = sources.filter((src) => !isBlocked(src.group)); // publishers removed by an editor stay removed
+  const results = await Promise.allSettled(sources.map((s) => fetchFeed(s)));
+  const articles = [];
+  const report = [];
+  const seen = new Set();
+  results.forEach((r, i) => {
+    const src = sources[i];
+    if (r.status !== 'fulfilled') { report.push({ id: src.id, ok: false, error: String(r.reason?.message || r.reason) }); return; }
+    const maxAge = (src.maxAgeHours || DEFAULT_MAX_AGE_HOURS) * 3600 * 1000;
+    let kept = 0;
+    for (const it of r.value.slice(0, 40)) {
+      const a = toArticle(it, src, now);
+      if (!a || seen.has(a.url) || now - a.publishedAt > maxAge) continue;
+      seen.add(a.url);
+      articles.push(a);
+      kept++;
+    }
+    report.push({ id: src.id, ok: true, kept });
+  });
+  return { articles, report };
+}

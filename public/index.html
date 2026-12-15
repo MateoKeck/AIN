@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#ffffff">
+  <meta name="robots" content="noindex">
+  <title>The Daily Edition</title>
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" href="/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/icon.svg">
+  <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/media.css">
+</head>
+<body data-tab="read">
+  <header class="masthead" id="top">
+    <div class="masthead-top">
+      <div class="dateline">
+        <strong id="dateline"></strong>
+        <span id="updated"></span>
+      </div>
+      <div class="masthead-actions">
+        <button id="savedBtn" class="link-btn quiet" type="button">Saved</button>
+        <button id="settingsBtn" class="link-btn" type="button">Preferences</button>
+      </div>
+    </div>
+    <h1>The Daily Edition</h1>
+    <p class="tagline">Your news. Your way.</p>
+    <nav class="modes" aria-label="Four ways to follow your edition">
+      <a href="#read" data-tab="read">Read</a>
+      <a href="#listen" data-tab="listen">Listen</a>
+      <a href="#watch" data-tab="watch">Watch</a>
+      <a href="#scroll" data-tab="scroll">Scroll</a>
+    </nav>
+    <nav id="sectionNav" class="section-nav" aria-label="Sections"></nav>
+  </header>
+
+  <div id="banner" class="banner" hidden></div>
+
+  <main>
+    <section id="view-read" class="view" aria-label="Read"><div id="app" aria-live="polite"><p class="loading">Preparing your edition…</p></div></section>
+    <section id="view-listen" class="view" aria-label="Listen" hidden></section>
+    <section id="view-watch" class="view" aria-label="Watch" hidden></section>
+    <section id="view-scroll" class="view" aria-label="Scroll" hidden></section>
+  </main>
+
+  <div id="miniPlayer" class="mini" hidden>
+    <button id="miniToggle" type="button" class="link-btn">Pause</button>
+    <span id="miniTitle" class="mini-title"></span>
+    <button id="miniOpen" type="button" class="text-btn">Open</button>
+  </div>
+  <div id="toast" class="toast" role="status" hidden></div>
+
+  <dialog id="prefsDialog">
+    <form method="dialog">
+      <h2 id="prefsTitle">Preferences</h2>
+      <div id="prefsIntro" class="intro" hidden>
+        <ul>
+          <li><strong>Read</strong> when you have time.</li>
+          <li><strong>Listen</strong> when you’re on the move.</li>
+          <li><strong>Watch</strong> when you want a broadcast.</li>
+          <li><strong>Scroll</strong> when you have a few minutes.</li>
+        </ul>
+        <p>One personalized daily edition. Four ways to stay informed.</p>
+      </div>
+
+      <h3>Your topics</h3>
+      <div id="topicChips" class="chips"></div>
+
+      <label class="field" for="interests">Anything specific you care about?
+        <input id="interests" type="text" maxlength="300" autocomplete="off" placeholder="e.g. interest rates, earthquakes, data privacy">
+        <small>Separate with commas. Matching stories are collected in a For You section.</small>
+      </label>
+
+      <label class="field" for="general">Balance
+        <select id="general">
+          <option value="less">Mostly my interests</option>
+          <option value="balanced">Balanced</option>
+          <option value="more">More general news</option>
+        </select>
+        <small>The day’s most important stories always appear, whatever your topics.</small>
+      </label>
+
+      <h3>Listen and Watch</h3>
+      <label class="field" for="length">Briefing length
+        <select id="length">
+          <option value="short">Short (up to 6 stories)</option>
+          <option value="standard">Standard (up to 12 stories)</option>
+          <option value="long">Long (up to 18 stories)</option>
+        </select>
+      </label>
+      <label class="check" for="skipSeen"><input id="skipSeen" type="checkbox" checked> Leave out stories I’ve already covered (Listen, Watch and Scroll)</label>
+
+      <h3>Scroll</h3>
+      <label class="field" for="count">Stories per day: <output id="countOut" for="count">12</output>
+        <input id="count" type="range" min="5" max="20" step="1" value="12">
+      </label>
+      <label class="field" for="visual">Format mix
+        <select id="visual">
+          <option value="text">Mostly reading</option>
+          <option value="balanced">Balanced</option>
+          <option value="visual">More clips and visuals</option>
+        </select>
+      </label>
+      <label class="check" for="autoplay"><input id="autoplay" type="checkbox"> Play clips automatically (muted, with captions)</label>
+
+      <menu>
+        <button value="cancel" class="text-btn" formnovalidate>Cancel</button>
+        <button value="save" class="primary" id="savePrefs">Save</button>
+      </menu>
+    </form>
+  </dialog>
+
+  <dialog id="savedDialog">
+    <form method="dialog">
+      <h2>Saved stories</h2>
+      <ul id="savedList" class="saved-list"></ul>
+      <menu><button value="close" class="primary">Done</button></menu>
+    </form>
+  </dialog>
+
+  <footer>
+    <p>Stories run only when they pass our source checks. Ranking never uses clicks or engagement.</p>
+    <p id="sourcesNote" class="muted"></p>
+    <p class="muted"><a href="/logout">Sign out</a></p>
+  </footer>
+
+  <script src="/app.js" type="module"></script>
+</body>
+</html>

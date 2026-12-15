@@ -1,0 +1,90 @@
+# Architecture: a central newsroom and a personal editor
+
+The principle is to personalize the publication, not every piece of content in it. A central
+newsroom writes each story once. A personal editor then assembles each reader's edition from
+those shared stories. Generation cost follows the number of distinct stories; it does not
+follow the number of readers.
+
+```
+            CENTRAL NEWSROOM (runs once, for everyone)            PERSONAL EDITOR (per reader, free to compute)
+Authorized sources -> ingest -> cluster/dedupe -> verify -> CONTENT LIBRARY -> select + rank + lay out -> Daily Edition
+                                                            (stories written                              |-> Read
+                                                             once, versioned)                             |-> Listen / Watch (rundown)
+                                                                                                          |-> Scroll (finite feed)
+```
+
+## The central newsroom
+
+Intake lives in `src/pipeline.js`. It fetches only licensed sources, groups reports of the same
+event into one story (`src/cluster.js`), and runs the trust checks (`src/verify.js`). A story's id
+is anchored on its earliest report, so the id stays the same as more outlets pick the story up.
+
+The content library (`src/library.js`) is the newsroom's memory. Each story has one record holding
+its headline, summary, full article, takeaways, narration script, tags (entities, places,
+industries), version history and any correction. The written parts come from a single model call.
+A record is rewritten only when the facts materially change: the verification status, the number
+of independent sources, a dispute over figures, or the lead report. Another article from an outlet
+already in the story does not trigger a rewrite. Each new version records why it was made.
+
+Assets are generated on demand. Text is written the first time a story is placed in someone's
+edition. Audio is synthesized the first time someone presses play, then cached on disk by content
+hash and served to everyone. Video costs nothing to generate: the broadcast and the Scroll clips
+are drawn in the viewer's browser from story data and the shared narration.
+
+## The personal editor
+
+`src/editions.js` assembles an edition for a reader profile. It personalizes which stories appear,
+their order and layout, the topic mix, the balance of general news against personal interests,
+the briefing length, the spoken intro, a "why this is in your edition" line, and whether stories
+the reader already covered are left out of Listen, Watch and Scroll. It never changes the facts
+or wording of a story: two readers who both get a story get identical text.
+
+The only per-reader generation is the intro audio (one short clip). Everything else a reader
+receives is either shared or computed for free.
+
+## Storage choice
+
+The library is one JSON file (`data/library.json`), audio is plain files (`data/audio/`), and
+metrics are one JSON file (`data/metrics.json`). This needs no database and no paid service, and
+it comfortably holds a few thousand stories on a single server. Move to SQLite when there are tens
+of thousands of live stories or more than one server process, and put audio behind object storage
+and a CDN when traffic justifies it. Reader state (preferences, saved stories, what has been
+covered) still lives in the browser; syncing it across devices needs accounts, which V1 does not have.
+
+## Content controls
+
+| Need | How it works |
+| --- | --- |
+| Permissions | Only sources marked `authorized` in `src/sources.js` are fetched. After every ingest, library content from any source that is no longer authorized is deleted. |
+| Publisher removal | `npm run admin -- remove-publisher <group>` deletes stories that came only from that publisher, forces a rewrite of stories it contributed to, deletes their audio, blocks re-ingestion, and clears every assembled edition. |
+| Corrections | `npm run admin -- correct <id> "note" "new summary"` replaces the text, shows the note to readers, bumps the version and redoes the narration. |
+| Expiration | Stories are deleted 7 days after they were last seen in a feed; cached audio after 14 days (`LIBRARY` in `src/policy.js`). |
+| Cache invalidation | Assembled editions are keyed on the newsroom's last update, so any new ingest, correction or removal produces fresh editions. |
+
+Admin commands need `ADMIN_TOKEN` in `.env`. Without it the endpoints do not exist.
+
+## Measuring cost
+
+`src/meter.js` records model tokens by purpose, audio characters and minutes, bytes stored and
+served, cache hits and misses, unique stories generated, story impressions and anonymous active
+reader-days. Run `npm run costs` for the report. It splits spending into shared newsroom work and
+per-reader work, then projects the monthly cost per reader at 100 to 100,000 readers against the
+provisional targets ($0.20 free, $2.00 premium, excluding licensing).
+
+The prices in `PRICES` (`src/policy.js`) are provisional list prices looked up on 2026-12-07:
+Claude Sonnet 5.5 at $2 and $10 per million input and output tokens, and roughly $0.015 per
+minute for gpt-4o-mini-tts. Storage and bandwidth prices are generic placeholders. None of this
+has been checked against an invoice, and there is no measured data yet, because the app has not
+run with live keys.
+
+## Optimization opportunities to evaluate once there is data
+
+Audio is likely to be the largest cost. The simplest lever is to keep the AI voice for premium
+readers and use the device voice for free readers; no code change is needed beyond a tier flag.
+Personal intros can be assembled from cached phrase audio so they cost nothing. Summaries could
+move to a smaller model if the rejection rate from the number-grounding check stays low. Prompt
+caching and overnight batch generation would cut text cost further. Audio files are immutable and
+identical for everyone, so a CDN removes most bandwidth cost. Pre-generating only the top stories
+per topic each morning keeps the long tail on demand.
+
+Not built, by design: payments, subscription tiers and any usage restrictions.
