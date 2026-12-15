@@ -11,9 +11,10 @@
 import { claudeText, llmEnabled } from './llm.js';
 import { ungroundedNumbers } from './edition.js';
 import { TOPIC_LABELS } from './sources.js';
-import { registerSpeech, ttsMode } from './tts.js';
+import { registerSpeech, ttsMode, audioUrlFor, durationOf, ttsUsage } from './tts.js';
 import { narrationFor, linkAudio } from './library.js';
 import { BRIEFING } from './policy.js';
+import { BRAND } from './brand.js';
 
 const CHARS_PER_SECOND = 15;
 
@@ -25,6 +26,8 @@ export const estimateSeconds = (text) => Math.max(2, Math.round(text.length / CH
 /** The spoken verification line for a story. Deterministic. */
 export function attributionLine(story) {
   const names = [...new Set(story.citations.map((c) => c.source))];
+  if (story.status === 'data') return `Those figures are from ${list(names.slice(0, 3))}.`;
+  if (story.status === 'analysis') return `This is an analysis piece from ${names[0]}, and reflects that newsroom’s own reporting.`;
   if (story.status === 'official') return `That is according to ${list(names.slice(0, 2))}, in its own announcement.`;
   if (story.status === 'confirmed') return `Confirmed by ${story.independentSources} independent newsrooms, including ${list(names.slice(0, 2))}.`;
   if (story.independentSources === 1) return `So far this is reported only by ${names[0]}, and has not been confirmed by other newsrooms.`;
@@ -59,6 +62,8 @@ ${story.summary}`;
 
 /** Spoken text for one story: script from the library (written once), plus the engine's source line. */
 export async function storyNarration(story) {
+  // Data stories are spoken from their own fixed template: no model, nothing to cache in the library.
+  if (story.status === 'data') return `${sentence(speakable(story.spoken || story.summary))} ${attributionLine(story)}`;
   const body = await narrationFor(story, () => (llmEnabled()
     ? claudeNarration(story).then((text) => ({ text, generatedBy: 'claude' })).catch((e) => { console.warn(`[script] AI narration rejected for ${story.id}: ${e.message}`); return { text: templateNarration(story), generatedBy: 'template' }; })
     : Promise.resolve({ text: templateNarration(story), generatedBy: 'template' })));
@@ -68,7 +73,9 @@ export async function storyNarration(story) {
 /** A voiced unit: the same shape whether it is a title card, a story, or a Scroll clip. */
 export function makeSegment(kind, text, extra = {}) {
   const id = registerSpeech(text, kind === 'story' ? 'story' : kind === 'intro' ? 'personal' : 'shared');
-  return { id, kind, text, seconds: estimateSeconds(text), audioUrl: ttsMode() === 'openai' ? `/api/audio/${id}.mp3` : null, ...extra };
+  // `seconds` is the measured length once the segment has been voiced, an estimate before that.
+  const measured = durationOf(id);
+  return { id, kind, text, seconds: measured ? Math.round(measured * 10) / 10 : estimateSeconds(text), measured: !!measured, audioUrl: audioUrlFor(id), ...extra };
 }
 
 export async function storySegment(story) {
@@ -93,6 +100,7 @@ export async function buildRundown(edition, { tz, length = 'standard', skip = ne
   const picks = [];
   edition.front.filter(fresh).forEach((s, i) => picks.push({ story: s, group: i === 0 ? 'top' : 'front' }));
   edition.developing.filter(fresh).forEach((s) => picks.push({ story: s, group: 'developing' }));
+  (edition.data || []).filter(fresh).forEach((s) => picks.push({ story: s, group: 'data' }));
   const rows = edition.sections.map((sec) => ({ topic: sec.topic, stories: sec.stories.filter(fresh) }));
   for (let round = 0; picks.length < max; round++) {
     const row = rows.map((sec) => ({ story: sec.stories[round], group: sec.topic })).filter((x) => x.story);
@@ -101,17 +109,18 @@ export async function buildRundown(edition, { tz, length = 'standard', skip = ne
   }
   picks.splice(max);
   // Keep each section's stories together.
-  const order = ['top', 'front', 'developing', ...edition.sections.map((s) => s.topic)];
+  const order = ['top', 'front', 'developing', 'data', ...edition.sections.map((s) => s.topic)];
   picks.sort((a, b) => order.indexOf(a.group) - order.indexOf(b.group));
 
   const date = formatDate(edition.generatedAt, tz);
-  const voice = { mode: ttsMode() };
-  const total = edition.front.length + edition.developing.length + edition.sections.reduce((n, s) => n + s.stories.length, 0);
-  const skipped = total - [...edition.front, ...edition.developing, ...edition.sections.flatMap((s) => s.stories)].filter(fresh).length;
+  const voice = { mode: ttsMode(), label: ttsUsage().label };
+  const everything = [...edition.front, ...edition.developing, ...(edition.data || []), ...edition.sections.flatMap((s) => s.stories)];
+  const total = everything.length;
+  const skipped = total - everything.filter(fresh).length;
   const base = { editionId: edition.id, generatedAt: edition.generatedAt, date, voice, length, skipped };
   if (!picks.length) {
     if (!total) return { ...base, segments: [], seconds: 0, storyCount: 0 };
-    const done = makeSegment('intro', `This is your Daily Edition for ${date}. You have already covered today’s stories, so there is nothing new to play.`, { title: 'You’re up to date', subtitle: date });
+    const done = makeSegment('intro', `This is your ${BRAND.edition} for ${date}. You have already covered today’s stories, so there is nothing new to play.`, { title: 'You’re up to date', subtitle: date });
     return { ...base, segments: [done], seconds: done.seconds, storyCount: 0 };
   }
 
@@ -122,19 +131,20 @@ export async function buildRundown(edition, { tz, length = 'standard', skip = ne
     top: ['Top story', 'Our top story.'],
     front: ['Front page', 'Also on the front page.'],
     developing: ['Developing', 'Now, developing stories. These matter, but they are not yet fully verified.'],
+    data: ['By the numbers', 'Now, today’s numbers.'],
     foryou: ['For you', 'Next, stories that match your interests.'],
   };
 
   // The intro is the one piece written for this reader alone.
   const intro = [
-    `This is your Daily Edition for ${date}.`,
+    `This is your ${BRAND.edition} for ${date}.`,
     `${n} ${n === 1 ? 'story' : 'stories'} today${topicNames.length ? ', including ' + list(topicNames.slice(0, 4)) : ''}.`,
     forYou ? `${forYou} ${forYou === 1 ? 'matches' : 'match'} the interests you told us about.` : '',
     skipped ? `We have left out ${skipped} you already covered.` : '',
     'Every story is checked against its sources before it reaches you.',
   ].filter(Boolean).join(' ');
 
-  const segments = [makeSegment('intro', intro, { title: 'Your Daily Edition', subtitle: date })];
+  const segments = [makeSegment('intro', intro, { title: `Your ${BRAND.edition}`, subtitle: date })];
   const narrated = await Promise.all(picks.map((p) => storySegment(p.story)));
   let group = null;
   picks.forEach((p, i) => {
@@ -145,7 +155,7 @@ export async function buildRundown(edition, { tz, length = 'standard', skip = ne
     }
     segments.push(narrated[i]);
   });
-  segments.push(makeSegment('outro', 'That is your Daily Edition. The sources for every story are listed in the Read tab. This briefing was narrated by a synthetic voice, from verified reporting.', { title: 'You’re up to date', subtitle: 'Sources for every story are in Read' }));
+  segments.push(makeSegment('outro', `That is your ${BRAND.edition}. The sources for every story are listed in the Read tab. This briefing was narrated by a synthetic voice, from verified reporting.`, { title: 'You’re up to date', subtitle: 'Sources for every story are in Read' }));
 
   return { ...base, segments, seconds: segments.reduce((s, x) => s + x.seconds, 0), storyCount: n };
 }

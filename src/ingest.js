@@ -3,6 +3,8 @@ import { parseFeed } from './rss.js';
 import { isBlocked } from './library.js';
 
 const DEFAULT_MAX_AGE_HOURS = 72;
+const MAX_BODY = 8000; // characters of licensed full text kept per report
+export const USER_AGENT = 'AINA-NewsBot/1.0 (+news aggregator; reads openly licensed feeds; respects publisher links)';
 const TRACKING_PARAM = /^(utm_|at_|ref$|cmp$|smid$|partner$|emc$|ocid$|src$|ito$)/i;
 
 /** Accept only http(s) links (a feed must never be able to inject javascript: URLs) and strip tracking params. */
@@ -21,7 +23,7 @@ export function cleanUrl(raw) {
 export async function fetchFeed(src, timeoutMs = 10000) {
   const res = await fetch(src.url, {
     signal: AbortSignal.timeout(timeoutMs),
-    headers: { 'user-agent': 'DailyEditionBot/0.3 (+news aggregator; respects publisher links)', accept: 'application/rss+xml, application/atom+xml, application/xml, text/xml, */*' },
+    headers: { 'user-agent': USER_AGENT, accept: 'application/rss+xml, application/atom+xml, application/xml, text/xml, */*' },
   });
   if (!res.ok) throw new Error('HTTP ' + res.status);
   const items = parseFeed(await res.text());
@@ -38,11 +40,16 @@ export function toArticle(item, src, now = Date.now()) {
   const summary = src.strip ? (item.summary || '').replace(src.strip, '') : item.summary || '';
   const author = item.author && item.author !== src.name && !/^(fda|staff)$/i.test(item.author) ? item.author : null;
   const p = src.permission || {};
+  // Full text and images are kept only where the source's licence covers them.
+  const body = p.fullText !== false && item.content ? item.content.slice(0, MAX_BODY) : '';
+  const image = p.images && item.image && cleanUrl(item.image.url)
+    ? { url: cleanUrl(item.image.url), alt: item.image.alt || '', credit: p.images.credit || p.attribution || src.name, license: p.images.license || p.license || null }
+    : null;
   return {
-    title: item.title, summary, author, url,
+    title: item.title, summary, body, image, categories: item.categories || [], author, url,
     publishedAt: Math.min(item.publishedAt ?? now, now), // undated or future-dated items count as "now"
     source: src.name, sourceId: src.id, sourceGroup: src.group, tier: src.tier, topicHints: src.topics,
-    kind: src.kind || 'newsroom', orgType: src.orgType || null,
+    kind: src.kind || 'newsroom', orgType: src.orgType || null, topicLock: !!src.lock,
     license: p.license || null, licenseUrl: p.licenseUrl || null, attribution: p.attribution || null,
   };
 }

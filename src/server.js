@@ -6,13 +6,16 @@ import { fileURLToPath } from 'node:url';
 import { ACTIVE_TOPICS, ACTIVE_SOURCES, SOURCES } from './sources.js';
 import { refresh, getState } from './pipeline.js';
 import { parseProfile, editionFor, rundownFor, feedFor } from './editions.js';
-import { audioFor, ttsUsage } from './tts.js';
+import { audioFor, ttsUsage, AUDIO_MIME, episodeFor } from './tts.js';
 import { llmEnabled } from './llm.js';
 import { authRequired, checkCode, sessionCookie, clearCookie, validSession, allowAttempt, clearAttempts, adminEnabled, validAdmin, deviceId, deviceCookie } from './auth.js';
 import { dropPublisher } from './pipeline.js';
 import { invalidateEditions } from './editions.js';
 import { correctStory, removeStory, removePublisher, unblockPublisher, libraryStats, listStories } from './library.js';
 import { meter, report as costReport } from './meter.js';
+import { BRAND } from './brand.js';
+import { imageFor } from './images.js';
+import { dataState, DATA_SOURCES } from './datadesk.js';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'public');
 const PORT = Number(process.env.PORT || 3000);
@@ -20,6 +23,7 @@ const PORT = Number(process.env.PORT || 3000);
 const HOST = process.env.HOST || (authRequired() ? '0.0.0.0' : '127.0.0.1');
 const REFRESH_MS = 30 * 60 * 1000;
 const MANUAL_REFRESH_MIN_MS = 60 * 1000;
+const TYPE_KIND = (t) => (t.startsWith('audio/') ? 'audio' : t.startsWith('image/') ? 'image' : t.startsWith('application/json') ? 'api' : 'static');
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json', '.svg': 'image/svg+xml', '.webmanifest': 'application/manifest+json', '.png': 'image/png' };
 const SECURITY = {
   'x-content-type-options': 'nosniff',
@@ -32,7 +36,7 @@ const PUBLIC_PATHS = new Set(['/login', '/login.js', '/styles.css', '/icon.svg',
 
 function send(req, res, code, headers, body) {
   res.writeHead(code, { ...SECURITY, ...headers });
-  if (req.method !== 'HEAD' && body) meter.bytes(headers['content-type'] === 'audio/mpeg' ? 'audio' : String(headers['content-type'] || '').startsWith('application/json') ? 'api' : 'static', Buffer.byteLength(body));
+  if (req.method !== 'HEAD' && body) meter.bytes(TYPE_KIND(String(headers['content-type'] || '')), Buffer.byteLength(body));
   res.end(req.method === 'HEAD' ? undefined : body);
 }
 const json = (req, res, code, body, headers = {}) => send(req, res, code, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', ...headers }, JSON.stringify(body));
@@ -58,8 +62,8 @@ async function login(req, res) {
   return json(req, res, 200, { ok: true }, { 'set-cookie': sessionCookie(req.headers['x-forwarded-proto'] === 'https') });
 }
 
-function sendAudio(req, res, buf) {
-  const headers = { 'content-type': 'audio/mpeg', 'accept-ranges': 'bytes', 'cache-control': 'private, max-age=31536000, immutable' };
+function sendAudio(req, res, buf, mime = 'audio/mpeg', extra = {}) {
+  const headers = { 'content-type': mime, ...extra, 'accept-ranges': 'bytes', 'cache-control': 'private, max-age=31536000, immutable' };
   const m = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range || '');
   if (!m || (!m[1] && !m[2])) return send(req, res, 200, { ...headers, 'content-length': buf.length }, buf);
   let start = m[1] ? Number(m[1]) : Math.max(0, buf.length - Number(m[2]));
@@ -71,13 +75,25 @@ function sendAudio(req, res, buf) {
 async function handleApi(req, url, res) {
   const p = url.pathname;
   if (p === '/api/topics') return json(req, res, 200, ACTIVE_TOPICS);
+  if (p === '/api/config') {
+    // Everything the app shell needs to know about this deployment, in one small request.
+    return json(req, res, 200, { brand: BRAND, topics: ACTIVE_TOPICS, voice: { mode: ttsUsage().mode, label: ttsUsage().label }, writer: llmEnabled() ? 'ai' : 'extractive', signOut: authRequired() });
+  }
+  const image = /^\/api\/image\/([a-f0-9]{24})$/.exec(p);
+  if (image) {
+    const img = await imageFor(image[1]);
+    return img ? send(req, res, 200, { 'content-type': img.type, 'cache-control': 'private, max-age=604800, immutable' }, img.buf) : json(req, res, 404, { error: 'image not available' });
+  }
   if (p === '/api/sources') {
-    return json(req, res, 200, ACTIVE_SOURCES.map((s) => ({ name: s.name, kind: s.kind, tier: s.tier, license: s.permission.license, licenseUrl: s.permission.licenseUrl, attribution: s.permission.attribution })));
+    const seen = new Set();
+    const news = ACTIVE_SOURCES.filter((s) => (seen.has(s.name) ? false : seen.add(s.name))).map((s) => ({ name: s.name, kind: s.kind, tier: s.tier, license: s.permission.license, licenseUrl: s.permission.licenseUrl, attribution: s.permission.attribution }));
+    const data = Object.values(DATA_SOURCES).filter((d) => !seen.has(d.name)).map((d) => ({ name: d.name, kind: 'data', tier: 1, license: d.license, licenseUrl: d.licenseUrl, attribution: d.name }));
+    return json(req, res, 200, [...news, ...data]);
   }
   if (p === '/api/status') {
     const s = getState();
     return json(req, res, 200, {
-      updatedAt: s.updatedAt, lastAttemptAt: s.lastAttemptAt, stale: s.stale, clusters: s.assessed.length, feeds: s.report, library: libraryStats(),
+      updatedAt: s.updatedAt, lastAttemptAt: s.lastAttemptAt, stale: s.stale, clusters: s.assessed.length, feeds: s.report, dataFeeds: dataState().report, dataStories: dataState().stories.length, library: libraryStats(),
       sources: { authorized: ACTIVE_SOURCES.length, disabled: SOURCES.length - ACTIVE_SOURCES.length },
       ai: { writer: llmEnabled() ? 'claude' : 'extractive', voice: ttsUsage() },
     });
@@ -90,11 +106,24 @@ async function handleApi(req, url, res) {
   if (p === '/api/edition') return json(req, res, 200, await editionFor(parseProfile(url.searchParams), { uid: deviceId(req.headers.cookie) }));
   if (p === '/api/rundown') return json(req, res, 200, await rundownFor(parseProfile(url.searchParams)));
   if (p === '/api/feed') return json(req, res, 200, await feedFor(parseProfile(url.searchParams)));
-  const audio = /^\/api\/audio\/([a-f0-9]{32})\.mp3$/.exec(p);
+  if (p === '/api/episode') {
+    // The whole briefing as ONE audio file (download, or play in any podcast app).
+    const rundown = await rundownFor(parseProfile(url.searchParams));
+    try {
+      const ep = await episodeFor(rundown.segments);
+      if (!ep) return json(req, res, 404, { error: 'No server voice is configured, so there is no episode file. The app narrates with your device’s voice instead.' });
+      if (url.searchParams.get('meta') === '1') return json(req, res, 200, { seconds: ep.seconds, chapters: ep.chapters, bytes: ep.buf.length, type: ep.mime });
+      const name = `${BRAND.name.toLowerCase()}-briefing-${new Date(rundown.generatedAt).toISOString().slice(0, 10)}.${ep.ext}`;
+      return sendAudio(req, res, ep.buf, ep.mime, { 'content-disposition': `${url.searchParams.get('download') === '1' ? 'attachment' : 'inline'}; filename="${name}"`, 'cache-control': 'private, max-age=3600' });
+    } catch (e) {
+      return json(req, res, 503, { error: e.code === 'BUDGET' ? 'daily voice budget reached' : 'voice service unavailable' });
+    }
+  }
+  const audio = /^\/api\/audio\/([a-f0-9]{32})\.(mp3|m4a)$/.exec(p);
   if (audio) {
     try {
-      const buf = await audioFor(audio[1]);
-      return buf ? sendAudio(req, res, buf) : json(req, res, 404, { error: 'audio not available' });
+      const buf = await audioFor(audio[1], audio[2]);
+      return buf ? sendAudio(req, res, buf, AUDIO_MIME[audio[2]]) : json(req, res, 404, { error: 'audio not available' });
     } catch (e) {
       // Budget reached or the voice service failed: the app falls back to the device voice.
       return json(req, res, 503, { error: e.code === 'BUDGET' ? 'daily voice budget reached' : 'voice service unavailable' });
@@ -171,9 +200,9 @@ export function start(port = PORT, host = HOST) {
 // Run directly (npm start); tests import this file and call start() themselves.
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   start().then(() => {
-    console.log(`Daily Edition running at http://localhost:${PORT}`);
+    console.log(`${BRAND.name} running at http://localhost:${PORT}`);
     console.log(authRequired() ? 'Private access: sign-in with ACCESS_CODE is required.' : 'No ACCESS_CODE set: reachable from this computer only. Set ACCESS_CODE to share it.');
-    console.log(`Sources: ${ACTIVE_SOURCES.length} authorized, ${SOURCES.length - ACTIVE_SOURCES.length} disabled pending permission. Writer: ${llmEnabled() ? 'Claude' : 'extractive (no ANTHROPIC_API_KEY)'}. Voice: ${ttsUsage().mode === 'openai' ? 'OpenAI' : 'device voice (no OPENAI_API_KEY)'}.`);
+    console.log(`Sources: ${ACTIVE_SOURCES.length} authorized, ${SOURCES.length - ACTIVE_SOURCES.length} disabled pending permission. Writer: ${llmEnabled() ? 'Claude' : 'extractive (no ANTHROPIC_API_KEY)'}. Voice: ${ttsUsage().label}.`);
     refresh().then(() => {
       const s = getState();
       const failed = s.report.filter((f) => !f.ok);

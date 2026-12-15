@@ -20,6 +20,9 @@ import { deleteAudio, pruneAudio } from './tts.js';
 import { tagsOf } from './tags.js';
 
 const FILE = path.join(DATA_DIR, 'library.json');
+// Bump when the way stories are WRITTEN changes (new excerpting, new prompt). Stored text from an
+// older writer is redone once, quietly: the facts did not change, so readers see no "Updated" mark.
+export const WRITER_VERSION = 3;
 let db = { stories: {}, blocked: [] };
 try { const saved = JSON.parse(readFileSync(FILE, 'utf8')); db = { stories: saved.stories || {}, blocked: saved.blocked || [] }; } catch { /* first run */ }
 
@@ -48,7 +51,7 @@ export function factsOf(c) {
     groups: [...new Set(c.articles.map((a) => a.sourceGroup))].sort(),
   };
 }
-const STATUS_WORDS = { confirmed: 'confirmed', developing: 'developing', official: 'direct from source' };
+const STATUS_WORDS = { confirmed: 'confirmed', developing: 'developing', official: 'direct from source', analysis: 'analysis' };
 function changeReason(before, after) {
   if (!before) return 'First published';
   if (before.status !== after.status) return `Status changed from ${STATUS_WORDS[before.status] || before.status} to ${STATUS_WORDS[after.status] || after.status}`;
@@ -81,19 +84,24 @@ export function bodyFor(c, generate, now = Date.now()) {
   r.groups = facts.groups;
   const b = r.body;
   // An extractive (non-AI) body is upgraded once a model is available, but not retried constantly.
-  const usable = b && r.material === material && (b.generatedBy === 'claude' || !llmEnabled() || now - b.generatedAt < LIBRARY.retryFailedAfterMs);
+  const current = r.writer === WRITER_VERSION;
+  const usable = b && current && r.material === material && (b.generatedBy === 'claude' || !llmEnabled() || now - b.generatedAt < LIBRARY.retryFailedAfterMs);
   if (usable) { meter.cache('story', true); touch(); return Promise.resolve(present(r)); }
   const key = c.id + '|' + material;
   if (inflight.has(key)) { meter.cache('story', true); return inflight.get(key); }
   meter.cache('story', false);
   const p = generate().then((body) => {
-    const reason = r.material === material ? 'Rewritten' : changeReason(r.facts, facts);
-    r.version++;
+    // Same facts, new text (writer upgrade or an AI retry): not a new version of the story.
+    const sameFacts = r.material === material && r.version > 0;
+    const reason = sameFacts ? null : changeReason(r.facts, facts);
+    if (!sameFacts) r.version++;
     r.facts = facts;
     r.material = material;
-    r.body = { headline: body.headline, summary: body.summary, article: body.article || body.summary, takeaways: body.takeaways || [], generatedBy: body.generatedBy, generatedAt: Date.now() };
+    r.writer = WRITER_VERSION;
+    r.body = { headline: body.headline, summary: body.summary, article: body.article || body.summary, takeaways: body.takeaways || [], generatedBy: body.generatedBy, excerptOf: body.excerptOf || null, generatedAt: Date.now() };
     r.tags = tagsOf(c);
-    r.history = [...r.history, { version: r.version, at: r.body.generatedAt, reason }].slice(-LIBRARY.historyKept);
+    if (reason) r.history = [...r.history, { version: r.version, at: r.body.generatedAt, reason }].slice(-LIBRARY.historyKept);
+    else r.narration = null; // the spoken script follows the text
     meter.generated(c.id);
     touch();
     return present(r);

@@ -6,6 +6,9 @@ import { cluster } from './cluster.js';
 import { assess } from './verify.js';
 import { ACTIVE_SOURCES } from './sources.js';
 import { maintain, isBlocked } from './library.js';
+import { refreshData } from './datadesk.js';
+import { pruneImages } from './images.js';
+import { LIBRARY } from './policy.js';
 
 const state = { articles: [], assessed: [], updatedAt: 0, lastAttemptAt: 0, stale: false, report: [], refreshing: null, lastMaintenance: null };
 
@@ -23,8 +26,12 @@ export async function refresh() {
   state.refreshing = (async () => {
     const now = Date.now();
     state.lastAttemptAt = now;
-    const { articles, report } = await ingestAll({ now });
+    const [{ articles, report }] = await Promise.all([
+      ingestAll({ now }),
+      process.env.NODE_TEST_CONTEXT ? null : refreshData({ now, blocked: isBlocked }).catch((e) => console.warn('[data desk]', e.message)),
+    ]);
     state.report = report;
+    pruneImages(LIBRARY.audioRetentionDays * 86400000, now);
     // Library housekeeping: drop content from sources that are no longer licensed, and expired stories.
     state.lastMaintenance = maintain({ allowedGroups: new Set(ACTIVE_SOURCES.map((s) => s.group)), now });
     if (!articles.length) {

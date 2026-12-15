@@ -21,14 +21,42 @@ for (const [topic, words] of Object.entries(KEYWORDS)) {
   WEIGHTS[topic] = set;
 }
 
-/** Returns topics sorted by score: [{topic, score}], top entries only. */
-export function classify(text, hints = []) {
+// Feed category labels ("Environment", "Sport") mapped onto our topics.
+const CATEGORY_HINTS = [
+  [/\b(politic|election|government|governance|law|human rights|censorship|protest|war|conflict)/i, 'politics'],
+  [/\b(econom|business|finance|market|trade|labou?r|development)/i, 'business'],
+  [/\b(tech|digital|internet|privacy|cyber|ai\b|artificial intelligence|surveillance|encryption)/i, 'tech'],
+  [/\b(science|space|astronom|research|physics|biolog)/i, 'science'],
+  [/\b(health|medicine|medical|disease|covid|drug)/i, 'health'],
+  [/\b(climate|environment|energy|biodiversity|wildlife|weather|disaster)/i, 'climate'],
+  [/\b(sport|football|soccer|olympic|basketball|tennis|cricket|rugby)/i, 'sports'],
+  [/\b(culture|arts?\b|film|music|entertainment|literature|books?|tv\b|media)/i, 'entertainment'],
+  [/\b(united states|u\.s\.|usa|north america)\b/i, 'us'],
+  [/\b(world|international|africa|asia|europe|latin america|middle east|caribbean|oceania)/i, 'world'],
+];
+export function topicsFromCategories(categories = []) {
+  const out = new Set();
+  for (const c of categories) for (const [re, topic] of CATEGORY_HINTS) if (re.test(c)) out.add(topic);
+  return [...out];
+}
+
+/**
+ * Returns topics sorted by score: [{topic, score}], top entries only.
+ * hints     - the source's own beats (a prior)
+ * allowed   - when given, the story can ONLY be filed under these (a single-beat source such as
+ *             a health regulator must never land in Sports because of a stray keyword)
+ * categories - the feed's own labels for the item
+ */
+export function classify(text, hints = [], { allowed = null, categories = [] } = {}) {
   const toks = tokenize(text);
+  const fromCats = topicsFromCategories(categories);
   const scores = {};
   for (const [topic, set] of Object.entries(WEIGHTS)) {
+    if (allowed && !allowed.includes(topic)) continue;
     let s = 0;
     for (const t of toks) if (set.has(t)) s += 1;
     if (hints.includes(topic)) s += 1.5;
+    if (fromCats.includes(topic)) s += 2;
     if (s > 0) scores[topic] = s;
   }
   const ranked = Object.entries(scores).sort((a, b) => b[1] - a[1]);

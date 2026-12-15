@@ -12,7 +12,8 @@ export const VISUAL_PREFS = Object.keys(F.videoShare);
 /** Pick the feed's stories: general news first, then the reader's sections interleaved so no topic dominates. */
 export function pickStories(edition, count, skip = new Set()) {
   const fresh = (s) => s && !skip.has(s.id); // leave out what the reader already covered elsewhere
-  const picks = [...edition.front, ...edition.developing].filter(fresh);
+  // General news first, then the day's data briefing, then the reader's sections.
+  const picks = [...edition.front, ...edition.developing, ...(edition.data || [])].filter(fresh);
   for (let round = 0; picks.length < count; round++) {
     const row = edition.sections.map((sec) => sec.stories.filter(fresh)[round]).filter(Boolean);
     if (!row.length) break;
@@ -23,18 +24,22 @@ export function pickStories(edition, count, skip = new Set()) {
 
 /**
  * Choose a format per story. Rules, in order:
- *  photo   - only if we hold imagery we are licensed to show (none yet, so this never fires)
- *  video   - the lead story and major stories, while the reader's video share allows
- *  numbers - stories whose key facts are figures
- *  written - everything else, and the fallback whenever a richer format is unavailable
+ *  chart / map - data stories are always shown as their chart or map (that IS the story)
+ *  photo       - only if we hold imagery we are licensed to show
+ *  video       - the lead story and major stories, while the reader's video share allows
+ *  numbers     - stories whose key facts are figures
+ *  written     - everything else, and the fallback whenever a richer format is unavailable
  */
 export function chooseFormats(stories, { visual = 'balanced' } = {}) {
   const share = F.videoShare[visual] ?? F.videoShare.balanced;
   let videoLeft = Math.floor(stories.length * share);
   const textOnly = visual === 'text';
   return stories.map((story, i) => {
-    if (story.media?.image && !textOnly) return { story, format: 'photo', why: 'Licensed photography is available for this story' };
+    const v = story.media?.visual?.type;
+    if (v === 'chart') return { story, format: 'chart', why: 'Best shown as a chart' };
+    if (v === 'map') return { story, format: 'map', why: 'Best shown on a map' };
     if (videoLeft > 0 && (i === 0 || story.major)) { videoLeft--; return { story, format: 'video', why: i === 0 ? 'Today’s top story' : 'A major story' }; }
+    if (story.media?.image && !textOnly) return { story, format: 'photo', why: 'Licensed imagery is available for this story' };
     if (!textOnly && story.media?.numbers?.length) return { story, format: 'numbers', why: 'The key facts are figures' };
     return { story, format: 'written', why: 'Best told in words' };
   });

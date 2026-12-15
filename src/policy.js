@@ -83,6 +83,9 @@ export const TARGETS = { freeUserMonthly: 0.2, premiumUserMonthly: 2.0 };
 // Housekeeping announcements from official feeds that are not news (media logistics etc.).
 export const ROUTINE_RELEASE = /\b(media (advisory|accreditation|invited|availability)|invites? media|to (host|hold) (a )?(media|press|news) (briefing|conference|teleconference|call)|coverage (set|schedule)|schedule (of|for) (events|meetings)|meeting (minutes|agenda)|approval of application|we(’|')?re hiring|job opening|vacanc(y|ies))\b/i;
 
+// Headlines shaped like features, explainers, interviews or opinion rather than news reports.
+export const ANALYSIS_TITLE = /^(how|why|what|when|where|who|can|could|should|will|is|are|does|do|inside|behind|meet|remembering|reflections?|lessons?|the (case|story|rise|fall|future|problem|trouble|truth|fight|struggle|battle|legacy|art|politics|price|cost|end|long|slow|quiet|hidden|untold|making|limits|myth)\b)\b|\?\s*$|\b(explainer|explained|analysis|opinion|commentary|interview|q&a|q & a|podcast|in pictures|photo essay|review|a guide to|what to know|what we know|implications?|deep dive|long read|essay|perspective)\b/i;
+
 // Impact vocabulary: severity-weighted terms. Highest match wins, extras add a little.
 export const IMPACT_TERMS = [
   { w: 1.0, re: /\b(war|invasion|nuclear|terror(ist|ism)?|attacks?|attacked|assassinat\w+|coup|mass shooting|explosions?|blasts?|earthquakes?|tsunami|pandemic|outbreak|evacuat\w+|state of emergency)\b/i },

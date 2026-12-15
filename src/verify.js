@@ -12,7 +12,7 @@
 //   excluded   - never shown
 import { TIER_WEIGHT } from './sources.js';
 import { classify } from './topics.js';
-import { ROUTINE_RELEASE } from './policy.js';
+import { ROUTINE_RELEASE, ANALYSIS_TITLE } from './policy.js';
 import { POLICY, IMPACT_TERMS, CONSEQUENCE_TERMS, TIME_SENSITIVE, PRIMARY_ANCHORS, ANONYMOUS_MARKERS, WIRE_MARKERS } from './policy.js';
 
 const clamp = (x, lo = 0, hi = 1) => Math.max(lo, Math.min(hi, x));
@@ -71,6 +71,12 @@ function bestMatchWeight(terms, text) {
   return clamp(hits[0] + 0.05 * (hits.length - 1));
 }
 
+/** Features, explainers, interviews and opinion: recognisable from the headline's shape. */
+export function isAnalysis(a) {
+  if (a.kind === 'official') return false;
+  return a.form === 'analysis' || ANALYSIS_TITLE.test(a.title.trim());
+}
+
 // ---- assessment -------------------------------------------------------------
 
 export function assess(cluster, now = Date.now()) {
@@ -103,7 +109,9 @@ export function assess(cluster, now = Date.now()) {
   const newest = Math.max(...arts.map((a) => a.publishedAt || 0));
   const ageH = Math.max(0, (now - newest) / 3.6e6);
   const recency = Math.pow(0.5, ageH / POLICY.recencyHalfLifeHours);
-  const topics = classify(text, arts.flatMap((a) => a.topicHints || []));
+  const hints = [...new Set(arts.flatMap((a) => a.topicHints || []))];
+  const locked = arts.every((a) => a.topicLock);
+  const topics = classify(text, hints, { allowed: locked ? hints : null, categories: arts.flatMap((a) => a.categories || []) });
   // Impact: headline counts fully, body is discounted, then averaged across the cluster
   // so a stray keyword in one summary cannot make a story "major".
   const I = POLICY.impact;
@@ -124,7 +132,7 @@ export function assess(cluster, now = Date.now()) {
   );
 
   // Gate.
-  const isMajor = impact >= POLICY.major.impactThreshold;
+  const isMajor = impact >= POLICY.major.impactThreshold && !arts.every((a) => isAnalysis(a));
   const std = POLICY.standard;
   const checks = [];
   // name/detail are for us (logs, tuning); `reader` is the plain-language line shown in the app.
@@ -167,6 +175,20 @@ export function assess(cluster, now = Date.now()) {
     );
   }
 
+  // A feature, explainer or opinion piece from one newsroom is not "unverified breaking news":
+  // it is that outlet's own analysis, and is labeled as such. It never leads the front page
+  // and is never treated as a major story awaiting confirmation.
+  const analysis = !direct && independent === 1 && status !== 'excluded' && arts.every((a) => isAnalysis(a));
+  if (analysis) {
+    const name = arts[0].source;
+    status = 'analysis';
+    checks.length = 0;
+    checks.push(
+      { name: 'Analysis', pass: true, major: false, detail: 'feature / explainer / opinion from a single newsroom', reader: `A feature or analysis piece from ${name}` },
+      { name: 'Independent reporting', pass: false, info: true, major: false, detail: 'one outlet’s own reporting and perspective', reader: 'It reflects that newsroom’s own reporting and perspective, not a consensus of sources' },
+    );
+  }
+
   const warnings = [];
   if (status === 'developing') {
     // Reader-facing, plain language. A single-source story gets one clear line, not two.
@@ -186,7 +208,7 @@ export function assess(cluster, now = Date.now()) {
 
   const round = (x) => Math.round(x * 100) / 100;
   return {
-    ...cluster, status, direct, isMajor, independent, bestTier, newest, topics, importance, checks, warnings, conflicts,
+    ...cluster, status, direct, analysis, isMajor, independent, bestTier, newest, topics, importance, checks, warnings, conflicts,
     scores: { impact: round(impact), consequence: round(consequence), coverage: round(coverage), verification: round(verification), timeSensitivity: round(timeSensitivity), novelty: round(recency), primaryAnchor: round(primaryAnchor), anonymousRatio: round(anonymousRatio) },
   };
 }
