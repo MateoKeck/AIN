@@ -23,11 +23,15 @@ function citations(c) {
     .map((a) => ({ source: a.source, kind: a.kind || 'newsroom', tier: a.tier, title: a.title, url: a.url, author: a.author || null, publishedAt: a.publishedAt, license: a.license || null, licenseUrl: a.licenseUrl || null }));
 }
 
-function firstSentences(text, n = 2, maxLen = 320) {
+function firstSentences(text, n = 2, maxLen = 340) {
   const parts = splitSentences(text);
-  let out = parts.slice(0, n).join(' ');
-  if (out.length > maxLen) out = out.slice(0, maxLen).replace(/\s+\S*$/, '') + '…';
-  return out;
+  let out = parts[0] || '';
+  for (const s of parts.slice(1, n)) { if (out.length + s.length + 1 > maxLen) break; out += ' ' + s; }
+  if (out.length <= maxLen) return out;
+  // One very long sentence (press releases love them): stop at the last clause that fits, not mid-phrase.
+  const cut = out.slice(0, maxLen);
+  const clause = Math.max(cut.lastIndexOf(', '), cut.lastIndexOf('; '), cut.lastIndexOf(' – '), cut.lastIndexOf(' — '));
+  return (clause > maxLen * 0.55 ? cut.slice(0, clause) : cut.replace(/\s+\S*$/, '')).replace(/[,;:\s]+$/, '') + '…';
 }
 
 // Usable excerpts, best source first. Some feeds just repeat the title as the description: skip those.

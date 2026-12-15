@@ -30,8 +30,12 @@ const dropTags = (x) => x.replace(/<[^>]+>/g, ' ');
 export function stripHtml(s = '') {
   const strip = (x) => dropTags(x.replace(/<(script|style)[\s\S]*?<\/\1>/gi, ' '));
   // Some feeds entity-escape their HTML (&lt;p&gt;): strip, decode, then strip again.
-  return strip(decodeEntities(strip(unwrapCdata(s)))).replace(/\s+/g, ' ').trim();
+  return decodeLeftovers(strip(decodeEntities(strip(unwrapCdata(s))))).replace(/\s+/g, ' ').trim();
 }
+
+// Some feeds double-escape (&amp;quot;), which leaves "&quot;" behind after one pass. The result is
+// only ever shown as text, never as HTML, so decoding the common ones a second time is safe.
+const decodeLeftovers = (x) => x.replace(/&(quot|apos|amp|nbsp|rsquo|lsquo|rdquo|ldquo|ndash|mdash|hellip|#39|#x27);/gi, (m) => decodeEntities(m.toLowerCase()));
 
 // Boilerplate lines that feeds append to article bodies.
 const BOILERPLATE = /^(the post .{0,200} appeared first on|read more\b|continue reading|share this|related:|image:|photo:|credit:|subscribe to|sign up for|follow us|click here|written by|translated by|this (article|post|story) (was|is) (originally )?published)/i;
@@ -43,7 +47,7 @@ export function htmlToParagraphs(s = '', max = MAX_CONTENT) {
   x = dropBlocks(x)
     .replace(/<\/(p|div|h[1-6]|li|blockquote|tr|section|article)>/gi, '\n\n')
     .replace(/<br\s*\/?>/gi, '\n');
-  const paras = decodeEntities(dropTags(x)).split(/\n\s*\n|\n/)
+  const paras = decodeLeftovers(decodeEntities(dropTags(x))).split(/\n\s*\n|\n/)
     .map((p) => p.replace(/\s+/g, ' ').trim())
     .filter((p) => p.length >= 40 && !BOILERPLATE.test(p));
   const out = [];

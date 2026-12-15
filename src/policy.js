@@ -93,7 +93,7 @@ export const ANALYSIS_TITLE = new RegExp([
   '\\?\\s*$',
   `^${FORM_LABEL}\\s*[:|–—-]`,
   `[:|–—-]\\s*${FORM_LABEL}\\s*$`,
-  '\\b(?:explained|in pictures|photo essay|a guide to|what to know|what we know|deep dive|long read)\\b',
+  '\\b(?:explained|in pictures|photo essay|a guide to|what to know|what we know|deep dive|long read|(?:and|its|the) implications (?:for|of))\\b',
 ].join('|'), 'i');
 
 // Impact vocabulary: severity-weighted terms. Highest match wins, extras add a little.

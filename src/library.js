@@ -22,7 +22,7 @@ import { tagsOf } from './tags.js';
 const FILE = path.join(DATA_DIR, 'library.json');
 // Bump when the way stories are WRITTEN changes (new excerpting, new prompt). Stored text from an
 // older writer is redone once, quietly: the facts did not change, so readers see no "Updated" mark.
-export const WRITER_VERSION = 4;
+export const WRITER_VERSION = 5;
 let db = { stories: {}, blocked: [] };
 try { const saved = JSON.parse(readFileSync(FILE, 'utf8')); db = { stories: saved.stories || {}, blocked: saved.blocked || [] }; } catch { /* first run */ }
 

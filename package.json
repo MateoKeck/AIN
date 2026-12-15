@@ -1,7 +1,7 @@
 {
-  "name": "daily-edition",
+  "name": "aina",
   "version": "1.0.0-alpha",
-  "description": "One personalized daily news edition, four ways to follow it: Read, Listen, Watch, Scroll",
+  "description": "AINA: one personalized daily edition, four ways to stay informed (Read, Listen, Watch, Scroll).",
   "type": "module",
   "private": true,
   "engines": {

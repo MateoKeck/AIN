@@ -180,10 +180,12 @@ const AUTHORIZED = [
     permission: ok2('CC BY 4.0', 'https://journals.plos.org/plosone/s/licenses-and-copyright', 'PLOS Biology (authors and DOI on the linked article)') },
 
   // ---- newsrooms with open licences -------------------------------------------------------------
-  { id: 'globalvoices', name: 'Global Voices', kind: 'newsroom', tier: 2, group: 'globalvoices', topics: ['world', 'politics'], maxAgeHours: 120,
+  { id: 'globalvoices', name: 'Global Voices', kind: 'newsroom', tier: 2, group: 'globalvoices', topics: ['world', 'politics'], maxAgeHours: 120, maxItems: 8,
+    form: 'analysis', // community features and explainers rather than wire-style news reports
     url: 'https://globalvoices.org/feed/',
     permission: ok('CC BY 3.0', 'https://globalvoices.org/about/global-voices-attribution-policy/', 'Originally published by Global Voices') },
-  { id: '360info', name: '360info', kind: 'newsroom', tier: 2, group: '360info', topics: ['world', 'climate', 'health', 'tech'], maxAgeHours: 168,
+  { id: '360info', name: '360info', kind: 'newsroom', tier: 2, group: '360info', topics: ['world', 'climate', 'health', 'tech'], maxAgeHours: 168, maxItems: 6,
+    form: 'analysis', // explainers written by academics
     url: 'https://360info.org/feed/',
     permission: ok2('CC BY 4.0', 'https://360info.org/about-us/', 'Originally published under Creative Commons by 360info') },
   { id: 'scidev', name: 'SciDev.Net', kind: 'newsroom', tier: 2, group: 'scidev', topics: ['science', 'health', 'climate'], maxAgeHours: 240,

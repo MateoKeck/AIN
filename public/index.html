@@ -3,107 +3,172 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="theme-color" content="#ffffff">
+  <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#0f1115" media="(prefers-color-scheme: dark)">
   <meta name="robots" content="noindex">
-  <title>The Daily Edition</title>
+  <meta name="description" content="One personalized daily edition. Four ways to stay informed: read, listen, watch or scroll.">
+  <title>AINA</title>
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="icon" href="/icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="/icon.svg">
   <link rel="stylesheet" href="/styles.css">
-  <link rel="stylesheet" href="/media.css">
 </head>
 <body data-tab="read">
-  <header class="masthead" id="top">
-    <div class="masthead-top">
-      <div class="dateline">
-        <strong id="dateline"></strong>
-        <span id="updated"></span>
-      </div>
-      <div class="masthead-actions">
-        <button id="savedBtn" class="link-btn quiet" type="button">Saved</button>
-        <button id="settingsBtn" class="link-btn" type="button">Preferences</button>
-      </div>
+  <a class="skip-link" href="#main">Skip to today’s edition</a>
+
+  <header class="appbar" id="top">
+    <a class="brand" href="#read" aria-label="Home">
+      <span class="brand-mark" aria-hidden="true"></span>
+      <span class="brand-name" data-brand="name">AINA</span>
+    </a>
+    <div class="appbar-actions">
+      <button id="savedBtn" class="icon-btn" type="button" aria-label="Saved stories" title="Saved stories"><span data-icon="save"></span><span class="badge" id="savedCount" hidden></span></button>
+      <button id="settingsBtn" class="icon-btn" type="button" aria-label="Preferences" title="Preferences"><span data-icon="settings"></span></button>
     </div>
-    <h1>The Daily Edition</h1>
-    <p class="tagline">Your news. Your way.</p>
-    <nav class="modes" aria-label="Four ways to follow your edition">
-      <a href="#read" data-tab="read">Read</a>
-      <a href="#listen" data-tab="listen">Listen</a>
-      <a href="#watch" data-tab="watch">Watch</a>
-      <a href="#scroll" data-tab="scroll">Scroll</a>
-    </nav>
-    <nav id="sectionNav" class="section-nav" aria-label="Sections"></nav>
   </header>
+  <!-- Outside the header on purpose: the header's backdrop blur would otherwise trap a fixed bar inside it. -->
+  <nav class="tabs" aria-label="Four ways to follow your edition">
+    <a href="#read" data-tab="read"><span class="tab-icon" data-icon="read"></span><span>Read</span></a>
+    <a href="#listen" data-tab="listen"><span class="tab-icon" data-icon="listen"></span><span>Listen</span></a>
+    <a href="#watch" data-tab="watch"><span class="tab-icon" data-icon="watch"></span><span>Watch</span></a>
+    <a href="#scroll" data-tab="scroll"><span class="tab-icon" data-icon="scroll"></span><span>Scroll</span></a>
+  </nav>
 
-  <div id="banner" class="banner" hidden></div>
+  <div id="banner" class="banner" role="status" hidden></div>
 
-  <main>
-    <section id="view-read" class="view" aria-label="Read"><div id="app" aria-live="polite"><p class="loading">Preparing your edition…</p></div></section>
+  <main id="main">
+    <section id="view-read" class="view" aria-label="Read">
+      <div class="masthead">
+        <div class="dateline"><strong id="dateline"></strong><span id="updated"></span></div>
+        <h1 data-brand="edition">AINA Daily</h1>
+        <p class="tagline" data-brand="tagline">Your news. Your way.</p>
+        <nav id="sectionNav" class="section-nav" aria-label="Sections"></nav>
+      </div>
+      <div id="app" aria-live="polite"><p class="loading">Preparing your edition…</p></div>
+      <footer class="colophon">
+        <p>Stories run only when they pass our source checks. Ranking never uses clicks or engagement.</p>
+        <p><button id="aboutBtn" type="button" class="text-btn">Sources, licences and how this edition is made</button></p>
+        <p class="muted" id="signOutLine" hidden><a href="/logout">Sign out</a></p>
+      </footer>
+    </section>
     <section id="view-listen" class="view" aria-label="Listen" hidden></section>
     <section id="view-watch" class="view" aria-label="Watch" hidden></section>
     <section id="view-scroll" class="view" aria-label="Scroll" hidden></section>
   </main>
 
+  <!-- One story, in full. Opened from any format. -->
+  <section id="reader" class="reader" aria-label="Story" hidden>
+    <div class="reader-bar">
+      <button id="readerBack" class="icon-btn" type="button" aria-label="Back to the edition" title="Back"><span data-icon="back"></span></button>
+      <span class="reader-bar-title" id="readerKicker"></span>
+      <span id="readerSave"></span>
+    </div>
+    <article id="readerBody" class="reader-body"></article>
+  </section>
+
   <div id="miniPlayer" class="mini" hidden>
-    <button id="miniToggle" type="button" class="link-btn">Pause</button>
-    <span id="miniTitle" class="mini-title"></span>
-    <button id="miniOpen" type="button" class="text-btn">Open</button>
+    <button id="miniToggle" type="button" class="icon-btn" aria-label="Play"></button>
+    <button id="miniOpen" type="button" class="mini-title"><span class="mini-kicker">Now playing</span><span id="miniTitle"></span></button>
+    <button id="miniClose" type="button" class="icon-btn" aria-label="Stop playback" title="Stop"><span data-icon="close"></span></button>
+    <i id="miniBar" class="mini-bar"></i>
   </div>
   <div id="toast" class="toast" role="status" hidden></div>
 
-  <dialog id="prefsDialog">
-    <form method="dialog">
-      <h2 id="prefsTitle">Preferences</h2>
-      <div id="prefsIntro" class="intro" hidden>
-        <ul>
-          <li><strong>Read</strong> when you have time.</li>
-          <li><strong>Listen</strong> when you’re on the move.</li>
-          <li><strong>Watch</strong> when you want a broadcast.</li>
-          <li><strong>Scroll</strong> when you have a few minutes.</li>
-        </ul>
-        <p>One personalized daily edition. Four ways to stay informed.</p>
+  <!-- First visit: say what you care about, in your own words. -->
+  <section id="welcome" class="welcome" aria-label="Welcome" hidden>
+    <div class="welcome-inner">
+      <div class="welcome-step" data-step="0">
+        <div class="welcome-brand"><span class="brand-mark big" aria-hidden="true"></span><span data-brand="name">AINA</span></div>
+        <h1 class="welcome-hed" data-brand="tagline">Your news. Your way.</h1>
+        <ul class="welcome-formats" id="welcomeFormats"></ul>
+        <p class="welcome-pitch" data-brand="pitch">One personalized daily edition. Four ways to stay informed.</p>
+        <button type="button" class="primary big" data-next>Get started</button>
+        <p class="welcome-promise" data-brand="promise">Stay informed, not addicted.</p>
       </div>
+      <div class="welcome-step" data-step="1" hidden>
+        <p class="step-count">Step 1 of 2</p>
+        <h2 class="welcome-hed small">What do you want to keep up with?</h2>
+        <p class="welcome-sub">Say it in your own words. We’ll pick the sections and watch for the specifics.</p>
+        <label class="sr-only" for="describe">Describe your interests</label>
+        <textarea id="describe" rows="3" maxlength="400" placeholder="e.g. space and new science, interest rates and the economy, anything about AI rules, European politics"></textarea>
+        <div id="understood" class="understood" aria-live="polite"></div>
+        <h3 class="chip-head">Sections</h3>
+        <div id="welcomeChips" class="chips"></div>
+        <p class="hint">The day’s most important stories always appear, whatever you choose. Facts are the same for every reader.</p>
+        <div class="welcome-nav">
+          <button type="button" class="text-btn" data-back>Back</button>
+          <button type="button" class="primary" data-next id="welcomeNext1">Continue</button>
+        </div>
+      </div>
+      <div class="welcome-step" data-step="2" hidden>
+        <p class="step-count">Step 2 of 2</p>
+        <h2 class="welcome-hed small">How much time do you have?</h2>
+        <p class="welcome-sub">Your edition always ends. You choose how long it is.</p>
+        <div class="choice-row" id="lengthChoices" role="radiogroup" aria-label="Edition length"></div>
+        <p class="hint" id="lengthHint"></p>
+        <div class="welcome-nav">
+          <button type="button" class="text-btn" data-back>Back</button>
+          <button type="button" class="primary" id="welcomeDone">Build my edition</button>
+        </div>
+      </div>
+    </div>
+  </section>
 
-      <h3>Your topics</h3>
-      <div id="topicChips" class="chips"></div>
+  <dialog id="prefsDialog" class="sheet">
+    <form method="dialog">
+      <div class="sheet-head"><h2>Preferences</h2><button value="cancel" class="icon-btn" aria-label="Close" formnovalidate><span data-icon="close"></span></button></div>
+      <div class="sheet-body">
+        <h3>Your interests</h3>
+        <label class="field" for="prefsDescribe">In your own words
+          <textarea id="prefsDescribe" rows="2" maxlength="400" placeholder="e.g. space, interest rates, AI rules"></textarea>
+        </label>
+        <div id="prefsUnderstood" class="understood" aria-live="polite"></div>
+        <div id="topicChips" class="chips"></div>
+        <label class="field" for="interests">Specific things to watch for
+          <input id="interests" type="text" maxlength="300" autocomplete="off" placeholder="e.g. interest rates, earthquakes, data privacy">
+          <small>Separate with commas. Matching stories are collected in a For You section.</small>
+        </label>
+        <label class="field" for="general">Balance
+          <select id="general">
+            <option value="less">Mostly my interests</option>
+            <option value="balanced">Balanced</option>
+            <option value="more">More general news</option>
+          </select>
+          <small>The day’s most important stories always appear, whatever your topics.</small>
+        </label>
 
-      <label class="field" for="interests">Anything specific you care about?
-        <input id="interests" type="text" maxlength="300" autocomplete="off" placeholder="e.g. interest rates, earthquakes, data privacy">
-        <small>Separate with commas. Matching stories are collected in a For You section.</small>
-      </label>
+        <h3>Listen and Watch</h3>
+        <label class="field" for="length">Briefing length
+          <select id="length">
+            <option value="short">Short (up to 6 stories)</option>
+            <option value="standard">Standard (up to 12 stories)</option>
+            <option value="long">Long (up to 18 stories)</option>
+          </select>
+        </label>
+        <label class="check" for="skipSeen"><input id="skipSeen" type="checkbox" checked> Leave out stories I’ve already covered (Listen, Watch and Scroll)</label>
 
-      <label class="field" for="general">Balance
-        <select id="general">
-          <option value="less">Mostly my interests</option>
-          <option value="balanced">Balanced</option>
-          <option value="more">More general news</option>
-        </select>
-        <small>The day’s most important stories always appear, whatever your topics.</small>
-      </label>
+        <h3>Scroll</h3>
+        <label class="field" for="count">Stories per day: <output id="countOut" for="count">12</output>
+          <input id="count" type="range" min="5" max="20" step="1" value="12">
+        </label>
+        <label class="field" for="visual">Format mix
+          <select id="visual">
+            <option value="text">Mostly reading</option>
+            <option value="balanced">Balanced</option>
+            <option value="visual">More clips and visuals</option>
+          </select>
+        </label>
+        <label class="check" for="autoplay"><input id="autoplay" type="checkbox"> Play clips automatically (muted, with captions)</label>
 
-      <h3>Listen and Watch</h3>
-      <label class="field" for="length">Briefing length
-        <select id="length">
-          <option value="short">Short (up to 6 stories)</option>
-          <option value="standard">Standard (up to 12 stories)</option>
-          <option value="long">Long (up to 18 stories)</option>
-        </select>
-      </label>
-      <label class="check" for="skipSeen"><input id="skipSeen" type="checkbox" checked> Leave out stories I’ve already covered (Listen, Watch and Scroll)</label>
-
-      <h3>Scroll</h3>
-      <label class="field" for="count">Stories per day: <output id="countOut" for="count">12</output>
-        <input id="count" type="range" min="5" max="20" step="1" value="12">
-      </label>
-      <label class="field" for="visual">Format mix
-        <select id="visual">
-          <option value="text">Mostly reading</option>
-          <option value="balanced">Balanced</option>
-          <option value="visual">More clips and visuals</option>
-        </select>
-      </label>
-      <label class="check" for="autoplay"><input id="autoplay" type="checkbox"> Play clips automatically (muted, with captions)</label>
-
+        <h3>Appearance</h3>
+        <label class="field" for="theme">Theme
+          <select id="theme">
+            <option value="auto">Match my device</option>
+            <option value="light">Light</option>
+            <option value="dark">Dark</option>
+          </select>
+        </label>
+      </div>
       <menu>
         <button value="cancel" class="text-btn" formnovalidate>Cancel</button>
         <button value="save" class="primary" id="savePrefs">Save</button>
@@ -111,19 +176,26 @@
     </form>
   </dialog>
 
-  <dialog id="savedDialog">
+  <dialog id="savedDialog" class="sheet">
     <form method="dialog">
-      <h2>Saved stories</h2>
-      <ul id="savedList" class="saved-list"></ul>
-      <menu><button value="close" class="primary">Done</button></menu>
+      <div class="sheet-head"><h2>Saved stories</h2><button value="close" class="icon-btn" aria-label="Close"><span data-icon="close"></span></button></div>
+      <div class="sheet-body"><ul id="savedList" class="saved-list"></ul></div>
     </form>
   </dialog>
 
-  <footer>
-    <p>Stories run only when they pass our source checks. Ranking never uses clicks or engagement.</p>
-    <p id="sourcesNote" class="muted"></p>
-    <p class="muted"><a href="/logout">Sign out</a></p>
-  </footer>
+  <dialog id="aboutDialog" class="sheet">
+    <form method="dialog">
+      <div class="sheet-head"><h2>How this edition is made</h2><button value="close" class="icon-btn" aria-label="Close"><span data-icon="close"></span></button></div>
+      <div class="sheet-body" id="aboutBody"></div>
+    </form>
+  </dialog>
+
+  <dialog id="exportDialog" class="sheet narrow">
+    <form method="dialog">
+      <div class="sheet-head"><h2>Save as a video</h2><button value="close" class="icon-btn" aria-label="Close" id="exportClose"><span data-icon="close"></span></button></div>
+      <div class="sheet-body" id="exportBody"></div>
+    </form>
+  </dialog>
 
   <script src="/app.js" type="module"></script>
 </body>

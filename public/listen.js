@@ -1,5 +1,8 @@
 // LISTEN: the edition as a podcast episode with chapters. Same stories, same order as the paper.
-import { h, clock, minutes, statusOf, saveButton, seenTag, setIcon } from './dom.js';
+import { h, clock, minutes, statusOf, saveButton, seenTag, setIcon, icon } from './dom.js';
+import { prefs } from './store.js';
+
+const SPEEDS = [1, 1.25, 1.5, 0.85];
 
 export function createListen(root, ctx) {
   const player = ctx.player;
@@ -12,16 +15,23 @@ export function createListen(root, ctx) {
       root.append(h('p', { class: 'empty' }, ctx.notice() || 'No stories to narrate yet.'));
       return;
     }
+    const brand = ctx.brand;
     const playBtn = h('button', { type: 'button', class: 'round-btn big', onclick: () => player.toggle() });
     const prevBtn = h('button', { type: 'button', class: 'round-btn', onclick: () => player.prev() });
     const nextBtn = h('button', { type: 'button', class: 'round-btn', onclick: () => player.next() });
     setIcon(prevBtn, 'prev', 'Previous');
     setIcon(nextBtn, 'next', 'Next');
+    const speedBtn = h('button', { type: 'button', class: 'pill-btn speed', 'aria-label': 'Playback speed', onclick: () => {
+      const next = SPEEDS[(SPEEDS.indexOf(player.rate) + 1) % SPEEDS.length] || 1;
+      player.setRate(next);
+      prefs.set({ speed: next });
+    } });
     const fill = h('i');
     const bar = h('div', { class: 'ep-bar', role: 'progressbar', 'aria-label': 'Episode progress', 'aria-valuemin': '0', 'aria-valuemax': '100' }, fill);
     const elapsed = h('span', {}, '0:00');
     const now = h('p', { class: 'ep-now', 'aria-live': 'off' });
-    const state = h('span', { class: 'ep-state' });
+    const nowTitle = h('p', { class: 'ep-now-title' });
+    const state = h('span', { class: 'ep-state', role: 'status' });
 
     const chapters = h('ol', { class: 'chapters' });
     const rows = [];
@@ -33,27 +43,35 @@ export function createListen(root, ctx) {
         h('button', { type: 'button', class: 'ch-main', onclick: () => player.seek(i, { play: true }) },
           h('span', { class: 'ch-title' }, title),
           h('span', { class: 'ch-meta' }, story ? h('span', { class: statusOf(story).kind }, statusOf(story).short) : null, h('span', {}, clock(seg.seconds)), story ? seenTag(story.id, 'listen') : null)),
-        story ? h('div', { class: 'ch-actions' }, h('button', { type: 'button', class: 'text-btn', onclick: () => ctx.openStory(story.id, 'read') }, 'Read'), saveButton(story)) : null);
+        story ? h('div', { class: 'ch-actions' }, h('button', { type: 'button', class: 'text-btn', onclick: () => ctx.openStory(story.id, 'read', story) }, 'Read'), saveButton(story)) : null);
       rows[i] = row;
       chapters.append(row);
     });
 
+    // A real file exists only when the server voiced the episode (a device voice cannot be saved).
+    const hasFile = rundown.voice.mode !== 'device' && rundown.segments.some((s) => s.audioUrl);
+    const download = hasFile ? h('a', { class: 'pill-btn', href: `/api/episode?${rundown.query}&download=1`, download: '' }, icon('download'), 'Download episode') : null;
+    const voiceLine = rundown.voice.mode === 'device' ? 'Narrated by your device’s voice' : `Synthetic voice: ${rundown.voice.label}`;
+
     root.append(h('div', { class: 'listen' },
       h('div', { class: 'ep-head' },
-        h('div', { class: 'ep-cover', 'aria-hidden': 'true' }, h('span', {}, 'DE'), h('small', {}, rundown.date.split(', ')[1] || '')),
+        h('div', { class: 'ep-cover', 'aria-hidden': 'true' }, h('span', { class: 'brand-mark big' }), h('strong', {}, brand.name), h('small', {}, rundown.date.split(', ').slice(1).join(', ') || rundown.date)),
         h('div', { class: 'ep-info' },
           h('div', { class: 'kicker' }, 'Today’s episode'),
-          h('h2', { class: 'ep-title' }, `Your Daily Edition: ${rundown.date}`),
-          h('p', { class: 'ep-meta' }, `${rundown.storyCount} ${rundown.storyCount === 1 ? 'story' : 'stories'} · ${minutes(rundown.seconds)} · ${rundown.voice.mode === 'openai' ? 'Narrated by an AI voice' : 'Narrated by your device’s voice'}`),
-          rundown.skipped ? h('p', { class: 'ep-meta' }, `Left out ${rundown.skipped} ${rundown.skipped === 1 ? 'story' : 'stories'} you already covered. You can change this in Preferences.`) : null,
-          h('div', { class: 'ep-controls' }, prevBtn, playBtn, nextBtn, state))),
-      bar,
-      h('div', { class: 'ep-times' }, elapsed, h('span', {}, clock(rundown.seconds))),
-      now,
+          h('h2', { class: 'ep-title' }, `${brand.edition}: ${rundown.date}`),
+          h('p', { class: 'ep-meta' }, `${rundown.storyCount} ${rundown.storyCount === 1 ? 'story' : 'stories'} · ${minutes(rundown.seconds)} · ${voiceLine}`),
+          rundown.skipped ? h('p', { class: 'ep-meta' }, `Left out ${rundown.skipped} ${rundown.skipped === 1 ? 'story' : 'stories'} you already covered. You can change this in Preferences.`) : null)),
+      h('div', { class: 'ep-player' },
+        nowTitle,
+        bar,
+        h('div', { class: 'ep-times' }, elapsed, h('span', {}, clock(rundown.seconds))),
+        h('div', { class: 'ep-controls' }, speedBtn, prevBtn, playBtn, nextBtn, h('span', { class: 'ep-controls-end' }, download)),
+        state,
+        now),
       h('h3', { class: 'ch-heading' }, 'Chapters'),
       chapters,
       h('p', { class: 'ep-foot' }, 'The episode ends when today’s stories end. Nothing else plays afterwards.')));
-    ui = { playBtn, fill, bar, elapsed, now, rows, state };
+    ui = { playBtn, speedBtn, fill, bar, elapsed, now, nowTitle, rows, state, rundown };
     paintSegment();
     paintState();
     paintProgress();
@@ -61,14 +79,18 @@ export function createListen(root, ctx) {
 
   function paintSegment() {
     if (!ui) return;
+    const seg = player.segment;
     ui.rows.forEach((r, i) => r?.classList.toggle('active', i === player.index));
-    ui.now.textContent = player.segment?.text || '';
-    if (player.playing) ui.rows[player.index]?.scrollIntoView({ block: 'nearest' });
+    const story = seg?.storyId && ctx.story(seg.storyId);
+    ui.nowTitle.textContent = story ? story.headline : seg?.title || ctx.brand.edition;
+    ui.now.textContent = seg?.text || '';
+    if (player.playing && ctx.tab() === 'listen') ui.rows[player.index]?.scrollIntoView({ block: 'nearest' });
   }
   function paintState() {
     if (!ui) return;
     setIcon(ui.playBtn, player.playing ? 'pause' : 'play', player.playing ? 'Pause' : player.ended ? 'Play again' : 'Play');
-    ui.state.textContent = player.playing && player.waiting ? 'Preparing narration…' : player.ended ? 'You’re up to date.' : '';
+    ui.speedBtn.textContent = `${player.rate}×`;
+    ui.state.textContent = player.playing && player.waiting ? 'Preparing narration…' : player.ended ? 'You’re up to date. That’s today’s edition.' : '';
   }
   function paintProgress() {
     if (!ui) return;
@@ -84,5 +106,3 @@ export function createListen(root, ctx) {
   player.addEventListener('progress', paintProgress);
   return { render };
 }
-
-
