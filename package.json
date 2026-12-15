@@ -5,13 +5,14 @@
   "type": "module",
   "private": true,
   "engines": {
-    "node": ">=20"
+    "node": ">=20.12"
   },
   "scripts": {
     "start": "node src/server.js",
     "test": "node --test",
     "check-feeds": "node scripts/check-feeds.js",
     "costs": "node scripts/costs.js",
-    "admin": "node scripts/admin.js"
+    "admin": "node scripts/admin.js",
+    "sources-doc": "node scripts/sources-doc.js"
   }
 }

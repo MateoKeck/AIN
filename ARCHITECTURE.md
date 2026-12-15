@@ -26,10 +26,43 @@ A record is rewritten only when the facts materially change: the verification st
 of independent sources, a dispute over figures, or the lead report. Another article from an outlet
 already in the story does not trigger a rewrite. Each new version records why it was made.
 
+Two kinds of story enter the library. Reported stories come from the licensed feeds. Data stories
+come from the data desk (`src/datadesk.js`), which turns official open data (U.S. Treasury yields,
+ECB reference rates, the USGS earthquake catalogue) into a headline, a summary and a chart or map
+with fixed templates. No model is involved in a data story, so its numbers cannot be wrong unless
+the source is.
+
+Every story carries one `media.visual`, chosen by `src/media.js` and `src/edition.js`: a licensed
+photo, a chart, a map, key figures, or a plain headline card. Read, Watch and Scroll all draw that
+same visual, so a story looks like the same story everywhere.
+
 Assets are generated on demand. Text is written the first time a story is placed in someone's
 edition. Audio is synthesized the first time someone presses play, then cached on disk by content
 hash and served to everyone. Video costs nothing to generate: the broadcast and the Scroll clips
-are drawn in the viewer's browser from story data and the shared narration.
+are drawn in the viewer's browser from story data and the shared narration. Licensed images are
+fetched once and cached on disk the same way.
+
+## Licences are enforced in code
+
+A source's permission record (`src/sources.js`) says what may be done with it, and intake obeys it
+field by field: a source is fetched only if it is authorized; its article text is kept only if
+`fullText` is true; its images are kept only if `images` names a credit and a licence. Sources can
+also be narrowed to the parts of a feed that are news (`include`, `exclude`, `only`), capped
+(`maxItems`), and labelled as analysis (`form`). The licence table in `docs/SOURCES.md` is generated
+from the same records, and CI fails if it is out of date.
+
+Images never load from a third party in the reader's browser. `src/images.js` fetches a licensed
+image once, on the server, and serves it from this origin. Because the URL comes from a feed, that
+fetch resolves the host first, refuses private and loopback addresses, pins the connection to the
+address it checked, follows at most three redirects with the same checks, and stops at a size cap.
+
+## Variety and labels
+
+The front page takes at most one story per organization unless several newsrooms report it
+(`spread` in `src/verify.js`), so one busy press office cannot fill the page. Each story is
+labelled by how it was verified: confirmed by independent newsrooms, direct from the organization
+that published it, analysis from one outlet, official data, or not yet verified. The label, the
+sources and the reasons for the ranking are shown under every story.
 
 ## The personal editor
 
@@ -41,6 +74,27 @@ or wording of a story: two readers who both get a story get identical text.
 
 The only per-reader generation is the intro audio (one short clip). Everything else a reader
 receives is either shared or computed for free.
+
+A reader describes their interests in their own words. The browser maps that description onto the
+topics the newsroom covers and a list of specific things to watch for (`public/welcome.js`), and
+says plainly when it asked for something no licensed source provides. No model call is involved.
+
+## The four formats
+
+| Format | Built from | Where |
+| --- | --- | --- |
+| Read | The edition itself; full text, sources and "Why this story?" open in a reader | `public/read.js`, `public/article.js` |
+| Listen | The rundown: an intro, one narration segment per story, an outro | `src/script.js`, `public/listen.js` |
+| Watch | The same rundown, drawn on a canvas as a broadcast and timed to the narration | `public/broadcast.js`, `public/watch.js` |
+| Scroll | A finite pick of the edition, pinned for the day, one card format per story | `src/feed.js`, `public/scroll.js` |
+
+One player (`public/player.js`) drives Listen and Watch, so pausing one pauses the other and a
+story finished in one is finished in both. The broadcast is motion graphics computed in the
+browser; "Save as video" records that canvas with the narration into a file on the device.
+
+Scroll is finite by construction: the server returns at most 20 cards (12 by default), the day's set is
+pinned in the browser so it does not reshuffle, and the last card is an end screen. The words on a
+pinned card still follow the newsroom, so a correction reaches a reader who is halfway through.
 
 ## Storage choice
 

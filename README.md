@@ -1,80 +1,145 @@
-# The Daily Edition (V1)
+# AINA
 
-One personalized daily news edition. Four ways to follow it:
+**Your news. Your way.** One personalized daily edition, four ways to stay informed.
 
-- **Read**: a digital newspaper.
-- **Listen**: an AI-narrated podcast episode with chapters.
-- **Watch**: a TV-style broadcast (graphics rendered in the app, timed to the narration).
-- **Scroll**: a finite feed of 5 to 20 cards for when you have a few minutes. It ends.
+| | |
+| --- | --- |
+| **Read** when you have time. | A digital newspaper: front page, sections, full stories, sources under every article. |
+| **Listen** when you're on the move. | A narrated episode with chapters, speed control and a downloadable audio file. |
+| **Watch** when you want a broadcast. | A TV-style programme: lower thirds, charts, maps, photos, captions. Saves as a video file. |
+| **Scroll** when you have a few minutes. | About a dozen cards, never more than 20 (clips, charts, photos, short reads), with a progress bar. Then it ends. |
 
-Zero npm dependencies. Needs Node 20.12 or newer.
+All four are views of the same edition. Save a story in one and it is saved in all; finish a story
+in Read and Listen, Watch and Scroll can leave it out. The app is built to be finished, not fed:
+there is no infinite feed, no comments, no followers, no streaks, and nothing is ranked by clicks.
 
-## Run
+> Stay informed, not addicted.
+
+## Run it
+
+Needs Node 20.12 or newer. There are no npm dependencies and no build step.
 
 ```bash
-cp .env.example .env     # then add your keys and an access code (all optional)
-npm run check-feeds      # confirms the authorized feeds are reachable from your network
-npm start                # http://localhost:3000
-npm test                 # 62 tests, including end-to-end passes over HTTP
-npm run costs            # unit-economics report from recorded usage
-npm run admin -- library # editorial controls (needs ADMIN_TOKEN)
+npm start
+```
+
+Then open http://localhost:3000. With no settings at all you get live stories from the licensed
+sources, source text instead of AI writing, and a development voice on a Mac (or your device's own
+voice elsewhere).
+
+```bash
+cp .env.example .env
 ```
 
 | Setting | With it | Without it |
 | --- | --- | --- |
-| `ACCESS_CODE` | App is reachable from other devices and asks for the code | Reachable from this computer only |
-| `ANTHROPIC_API_KEY` | Claude writes summaries, takeaways and spoken scripts | Source excerpts are used |
-| `OPENAI_API_KEY` | Natural AI voice, cached as audio files in `data/audio` | The device's built-in voice |
-| `ADMIN_TOKEN` | Corrections, publisher removal and the cost endpoint are available | Those endpoints do not exist |
+| `ACCESS_CODE` | Reachable from other devices; asks for the code | Reachable from this computer only |
+| `ANTHROPIC_API_KEY` | Claude writes summaries, takeaways and spoken scripts, checked against the sources | Each story shows the source's own words |
+| `OPENAI_API_KEY` or `ELEVENLABS_API_KEY` | Natural narration, generated once per story and cached | Mac system voice (development only) or the device's voice |
+| `ADMIN_TOKEN` | Corrections, publisher removal and the cost report | Those endpoints do not exist |
 
-## Architecture
+Other commands:
 
-See [ARCHITECTURE.md](ARCHITECTURE.md) for the newsroom and personal-editor design, content controls and cost measurement.
-
-```
-Authorized sources -> ingest -> cluster -> verify (trust engine) -> select (personalization)
-   -> Daily Edition (shared Story objects)
-        -> Read    (the edition itself)
-        -> Listen  \  one rundown: the same narration segments,
-        -> Watch   /  voiced once and cached
-        -> Scroll  (a finite pick of the edition; clips reuse the rundown's narration)
+```bash
+npm test
 ```
 
-- `src/sources.js` source registry. Only sources with `permission.status: 'authorized'` are ever fetched.
-- `src/policy.js` every trust, ranking and feed parameter in one place.
-- `src/verify.js` trust engine and personalization. `src/edition.js` the shared Story model.
-- `src/script.js` the rundown (Listen/Watch). `src/feed.js` Scroll. `src/tts.js` voice with disk cache and a daily cost cap.
-- `src/library.js` the shared content library: each story written once, versioned, correctable, expiring.
-- `src/editions.js` the personal editor: assembles each reader's edition from the library. `src/auth.js` private access.
-- `src/meter.js` cost instrumentation. `scripts/costs.js` and `scripts/admin.js` the reports and editorial controls.
-- `public/` the app: `read.js`, `listen.js`, `watch.js`, `scroll.js`, shared `player.js`, `store.js`, `dom.js`.
+```bash
+npm run check-feeds
+```
 
-## Content and permissions
+```bash
+npm run costs
+```
 
-Enabled (licence terms allow commercial reuse and adaptation; terms pages read 2026-12-07, have counsel confirm before launch):
-Federal Reserve Board, U.S. FDA, U.S. Geological Survey (public domain), European Commission (CC BY 4.0),
-Global Voices (CC BY 3.0), Electronic Frontier Foundation (CC BY 4.0), Our World in Data (CC BY 4.0).
+```bash
+npm run sources-doc
+```
 
-Disabled: all 33 mainstream publisher feeds (no permission), plus NASA, GOV.UK and the SEC (open questions noted in `sources.js`).
-No images are used from any source: none of the licences cover third-party photos, so photo cards stay off.
+`check-feeds` confirms every licensed feed is reachable, `costs` prints unit economics from recorded
+usage, and `sources-doc` regenerates [docs/SOURCES.md](docs/SOURCES.md). Editorial controls are
+`npm run admin -- <command>` (see [ARCHITECTURE.md](ARCHITECTURE.md)).
+
+## How an edition is made
+
+```
+Licensed sources ─┐
+Official open data ┴─> ingest ─> cluster ─> verify ─> CONTENT LIBRARY ─> personal editor ─> Daily Edition
+                                            (trust)   (each story written                    ├─ Read
+                                                       once, for everyone)                   ├─ Listen ┐ one rundown,
+                                                                                             ├─ Watch  ┘ voiced once
+                                                                                             └─ Scroll (finite pick)
+```
+
+The newsroom writes each story once. The personal editor only chooses which stories you get, in what
+order, and how the briefing opens. Two readers who both get a story get identical words. See
+[ARCHITECTURE.md](ARCHITECTURE.md).
 
 ## Trust rules
 
-- **Confirmed**: independent newsrooms agree and every check passes. **Developing**: reputable but failed a check; shown with plain-language warnings.
-- **Direct from source**: an organization's own release (agency, advocacy group, research body). Labelled as such, never as newsroom-confirmed.
-- Major stories face a stricter bar. Routine housekeeping releases are dropped.
-- AI text is rejected if it contains a number that is not in the sources. The spoken source line on every story is written by code, not by a model.
-- Ranking uses importance and verification only. Nothing in the app measures or optimizes clicks or watch time.
+- **Confirmed** means at least two independent newsrooms agree and every check passes.
+- **Direct from source** is an organization's own release. It is never presented as newsroom reporting.
+- **Analysis** is a feature or explainer from one outlet. **Official data** is figures taken straight from open data.
+- **Not yet verified** stories are shown apart, with the reason in plain language.
+- Every story ends with its sources and a "Why this story?" panel: how it was checked and why it ranks where it does.
+- AI-written text is rejected if it contains a number that is not in the sources.
+- Ranking uses importance and verification. Nothing measures or optimizes clicks, watch time or engagement.
+- Personalization changes selection and order. It never changes facts.
 
-## What is stored where
+## Content
 
-No accounts yet. Preferences, saved stories, what you've already read/heard/watched, and today's pinned Scroll live in the browser on that device.
+27 feeds are enabled, all with terms that allow reuse and adaptation: U.S. federal agencies
+(public domain), GOV.UK and the ONS (Open Government Licence), the European Commission, ESO,
+ESA/Hubble, ESA/Webb, NOIRLab, Our World in Data, Futurity, PLOS, Global Voices, 360info, SciDev.Net,
+Universe Today and the EFF (Creative Commons Attribution). Photos appear only from sources whose
+licence covers images, with the credit under each one. "By the Numbers" is built from U.S. Treasury,
+European Central Bank and USGS open data.
+
+Mainstream publisher feeds are in the registry but switched off until a licence exists; a test fails
+if one is enabled without a recorded licence. The full table, including what was considered and
+rejected, is in [docs/SOURCES.md](docs/SOURCES.md).
+
+What this means in practice: the edition is strong on science, space, health, economics, policy and
+official announcements, and thin on general world news, sport and culture, because no openly licensed
+newsroom covers those well. Closing that gap is a licensing decision, not an engineering one.
+
+## Audio and video
+
+Narration is one script per story, voiced once and reused by Listen, Watch and Scroll clips. The
+Watch broadcast is drawn in the browser from story data (no generated footage), so it costs nothing
+per viewer, and "Save as video" records it to an MP4 on the device. What was built, what was
+evaluated, and which tools are worth connecting next are in [docs/MEDIA.md](docs/MEDIA.md).
+
+## Where things are
+
+| Path | What it holds |
+| --- | --- |
+| `src/sources.js` | The source registry and each source's licence record |
+| `src/policy.js` | Every trust, ranking, feed and price parameter |
+| `src/pipeline.js`, `ingest.js`, `rss.js`, `cluster.js` | Intake |
+| `src/verify.js` | Trust checks, ranking, source variety, selection |
+| `src/library.js`, `edition.js` | The shared content library and the story writer |
+| `src/editions.js` | The personal editor |
+| `src/script.js`, `tts.js` | The rundown and the voice |
+| `src/feed.js` | Scroll |
+| `src/datadesk.js`, `media.js`, `images.js` | Data stories, the visual chosen for each story, the licensed image proxy |
+| `src/meter.js` | Cost instrumentation |
+| `public/` | The app: `read.js`, `article.js`, `listen.js`, `watch.js`, `broadcast.js`, `scroll.js`, `welcome.js`, shared `player.js`, `store.js`, `dom.js` |
+| `test/` | `node --test` suites, including end-to-end passes over HTTP |
+| `docs/` | [Sources and licences](docs/SOURCES.md), [audio and video](docs/MEDIA.md), [deployment](docs/DEPLOY.md) |
 
 ## Known limits
 
-- Live feeds and both AI services have not been exercised from the build environment (no network there). Run `npm run check-feeds` first.
-- No cost has been measured yet. The cost report works, but its prices are provisional and it has no live usage to report.
-- Full articles are only as deep as the feed excerpts they are written from. Deeper articles need full-text ingestion of the licensed sources.
-- Trust checks are keyword and pattern heuristics, tuned only against test fixtures so far.
-- Photo stories, charts beyond "By the numbers", maps and timelines are not built. Scroll falls back to written cards.
-- Cross-format tracking and saved stories do not sync between devices.
+- **AI writing and paid voices have not been run against the real services.** No API keys were
+  available while this was built. The Claude writer and the OpenAI and ElevenLabs voices are tested
+  against stand-ins (request shape, the checks on what comes back, caching, the spending cap), so
+  expect to tune prompts and voices on first real use.
+- **No cost has been measured.** The cost report works; its prices are provisional list prices and
+  it has no live usage yet.
+- **No accounts.** Preferences, saved stories and progress live in the browser on each device and
+  do not sync.
+- **Trust checks are heuristics** (source independence, keyword and pattern rules), tuned against
+  fixtures and a few days of live feeds.
+- **Video export records in real time** in the browser, so a four-minute broadcast takes four
+  minutes. It needs a current Chrome, Edge, Safari or Firefox.
+- **Payments, tiers and usage limits are not built**, by design, for V1.
