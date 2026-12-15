@@ -130,6 +130,8 @@ button { cursor: pointer; -webkit-tap-highlight-color: transparent; }
 .front { border-bottom: 1px solid var(--rule); }
 .front .story:last-child, .front-rest .story:last-child { border-bottom: 0; }
 .story.has-photo .visual.photo { margin: 14px 0 0; }
+.story:not(.lead).has-photo { display: flex; flex-direction: column; }
+.story:not(.lead).has-photo .visual.photo { order: -1; margin: 0 0 12px; }
 .section-head { margin-top: 30px; padding-top: 10px; border-top: 2px solid var(--rule); scroll-margin-top: calc(var(--bar) + 8px); }
 .section-head h2 { font: 800 14px var(--sans); letter-spacing: .09em; text-transform: uppercase; margin: 0; }
 .section-head p { margin: 4px 0 0; font: 13px var(--sans); color: var(--muted); }

@@ -229,7 +229,7 @@ function openSaved() {
 async function openAbout() {
   const body = $('aboutBody');
   const c = state.config;
-  const example = (status, extra = {}) => { const st = statusOf({ status, independentSources: 3, leadSource: 'the source', citations: [{ source: 'the source' }], ...extra }); return h('li', {}, h('span', { class: st.kind }, st.short), ' ', st.detail); };
+  const example = (status, extra = {}) => { const st = statusOf({ status, independentSources: 3, leadSource: 'the source', citations: [{ source: 'the source' }], ...extra }); return h('li', {}, h('span', { class: st.kind }, st.short), ' ', status === 'confirmed' ? 'At least two independent newsrooms reported this.' : st.detail); };
   body.replaceChildren(
     h('h3', {}, 'One edition, four formats'),
     h('p', {}, `${c.brand.name} builds one edition a day from sources it has permission to use. Read, Listen, Watch and Scroll are four views of those same stories. The facts are identical for every reader; only the selection and order follow your interests.`),
@@ -238,7 +238,7 @@ async function openAbout() {
     h('p', {}, 'Stories are ranked by importance and how well they are verified. Clicks, watch time and engagement are never used.'),
     h('h3', {}, 'How the words and voice are made'),
     h('p', {}, c.writer === 'ai' ? 'Summaries are written by an AI model from the cited sources only, and each one lists those sources.' : 'AI writing is switched off on this server, so each story shows the source’s own words (where its licence allows) and a link to the original.'),
-    h('p', {}, c.voice.mode === 'device' ? 'Narration is spoken by your device’s built-in voice.' : `Narration is a synthetic voice (${c.voice.label}). It is not a recording of a person.`),
+    h('p', {}, c.voice.mode === 'device' ? 'Narration is spoken by your device’s built-in voice.' : `Narration is a synthetic voice: ${c.voice.label}. It is not a recording of a person.`),
     h('p', {}, 'The Watch broadcast is motion graphics drawn from each story’s data. It contains no AI-generated footage.'),
     h('h3', {}, 'Sources and licences'),
     h('p', { class: 'loading' }, 'Loading sources…'));

@@ -102,7 +102,10 @@ const AUTHORIZED = [
     url: 'https://www.sec.gov/news/pressreleases.rss',
     permission: ok2(PD, 'https://www.sec.gov/about/privacy-information', 'Source: U.S. Securities and Exchange Commission') },
   { id: 'whitehouse', name: 'The White House', kind: 'official', orgType: 'government', tier: 1, group: 'us-whitehouse', topics: ['politics', 'us'], lock: true, maxItems: 6,
-    exclude: /\b(first lady|presidential message|proclamation on|national .{3,40} (day|week|month)|nominations? sent|appointments?|remarks by|press gaggle|readout)\b/i,
+    // Official acts only (orders, memoranda, bills signed, joint statements). The feed's
+    // "releases" and "fact sheets" are political messaging, whoever is in office, so they stay out.
+    include: /\/(presidential-actions|briefings-statements)\//,
+    exclude: /\b(first lady|presidential message|proclamation on|national .{3,40} (day|week|month)|nominations? sent|appointments?|remarks by|press gaggle|readout|icymi)\b/i,
     url: 'https://www.whitehouse.gov/news/feed/',
     permission: ok2(PD, 'https://www.whitehouse.gov/copyright/', 'Source: The White House') },
   { id: 'doj-news', name: 'U.S. Department of Justice', kind: 'official', orgType: 'government', tier: 1, group: 'us-doj', topics: ['us', 'politics'], lock: true, maxItems: 6,

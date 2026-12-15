@@ -238,7 +238,11 @@ export function createScroll(root, ctx) {
       h('button', { type: 'button', class: 'primary big', onclick: () => go(1) }, 'Start')));
 
     const cards = feed.cards.map((c, i) => {
-      const story = feed.stories[c.storyId];
+      // The day's cards and their order stay pinned, but the words follow the newsroom: a story
+      // that has since been corrected or updated is shown as it stands now.
+      const pinned = feed.stories[c.storyId];
+      const latest = ctx.story(c.storyId);
+      const story = latest && pinned ? { ...pinned, ...latest, media: latest.media || pinned.media } : pinned;
       const v = story.media?.visual?.type;
       const el = c.format === 'video' && c.clip ? videoCard(story, c.clip, i + 1, total)
         : (c.format === 'chart' || c.format === 'map') && (v === 'chart' || v === 'map') ? dataCard(story, i + 1, total)

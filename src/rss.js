@@ -33,9 +33,17 @@ export function stripHtml(s = '') {
   return decodeLeftovers(strip(decodeEntities(strip(unwrapCdata(s))))).replace(/\s+/g, ' ').trim();
 }
 
-// Some feeds double-escape (&amp;quot;), which leaves "&quot;" behind after one pass. The result is
-// only ever shown as text, never as HTML, so decoding the common ones a second time is safe.
-const decodeLeftovers = (x) => x.replace(/&(quot|apos|amp|nbsp|rsquo|lsquo|rdquo|ldquo|ndash|mdash|hellip|#39|#x27);/gi, (m) => decodeEntities(m.toLowerCase()));
+// Some feeds escape two or three times (&amp;amp;nbsp;), which leaves "&nbsp;" behind after one pass.
+// The result is only ever shown as text, never as HTML, so decoding the common ones again is safe.
+const LEFTOVER = /&(quot|apos|amp|nbsp|rsquo|lsquo|rdquo|ldquo|ndash|mdash|hellip|#39|#x27|#160|#xa0);/gi;
+function decodeLeftovers(x) {
+  for (let pass = 0; pass < 3 && x.includes('&'); pass++) {
+    const next = x.replace(LEFTOVER, (m) => decodeEntities(m.toLowerCase()));
+    if (next === x) break;
+    x = next;
+  }
+  return x;
+}
 
 // Boilerplate lines that feeds append to article bodies.
 const BOILERPLATE = /^(the post .{0,200} appeared first on|read more\b|continue reading|share this|related:|image:|photo:|credit:|subscribe to|sign up for|follow us|click here|written by|translated by|this (article|post|story) (was|is) (originally )?published)/i;

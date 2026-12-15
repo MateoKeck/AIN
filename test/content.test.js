@@ -2,7 +2,7 @@
 // analysis labelling, source variety, and the hardened image fetcher.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseFeed, htmlToParagraphs } from '../src/rss.js';
+import { parseFeed, htmlToParagraphs, stripHtml } from '../src/rss.js';
 import { toArticle } from '../src/ingest.js';
 import { SOURCES, ACTIVE_SOURCES, REJECTED_SOURCES } from '../src/sources.js';
 import { splitSentences } from '../src/text.js';
@@ -33,6 +33,12 @@ test('a feed item keeps its full text and lead image only when the feed carries 
   assert.equal(teaser.content, '');
   assert.equal(teaser.image, null);
   assert.doesNotMatch(htmlToParagraphs('<p>Hi</p><script>alert(1)</script><p>there</p>'), /alert/);
+});
+
+test('entities escaped two or three times by a feed still come out as plain text', () => {
+  assert.equal(stripHtml('Louisville, Kentucky.&amp;amp;nbsp;He said &amp;quot;no&amp;quot; to AT&amp;amp;T.'), 'Louisville, Kentucky. He said "no" to AT&T.');
+  assert.equal(htmlToParagraphs('<p>The court in Louisville, Kentucky.&amp;amp;nbsp;The filing is the second of its kind.</p>'), 'The court in Louisville, Kentucky. The filing is the second of its kind.');
+  assert.equal(stripHtml('R&amp;D spending &amp;unknown; stays'), 'R&D spending &unknown; stays', 'unknown entities are left alone');
 });
 
 test('full text and images need an explicit licence opt-in on the source', () => {

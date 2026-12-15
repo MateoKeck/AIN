@@ -88,7 +88,9 @@ export function createWatch(root, ctx) {
     if (!ui || !bc) return;
     const fullscreen = document.fullscreenElement === ui.stage;
     const availW = fullscreen ? window.innerWidth : ui.stage.parentElement.clientWidth || window.innerWidth;
-    const layout = layoutPref !== 'auto' ? layoutPref : availW < 640 ? 'portrait' : 'landscape';
+    // Vertical is for phones held upright; a narrow column on a desktop still gets the wide show.
+    const phone = window.innerWidth < 640 && window.innerHeight > window.innerWidth;
+    const layout = layoutPref !== 'auto' ? layoutPref : phone ? 'portrait' : 'landscape';
     if (layout === 'portrait') {
       // Fill the height that is left on the screen, between 4:5 and 9:16.
       const top = fullscreen ? 0 : ui.stage.getBoundingClientRect().top + window.scrollY;
@@ -195,6 +197,7 @@ export function createWatch(root, ctx) {
       return;
     }
     const hasVoiceFile = ui.rundown.segments.some((s) => s.audioUrl);
+    player.pause();
     let layout = bc.layout;
     const choices = h('div', { class: 'choice-row', role: 'radiogroup', 'aria-label': 'Video shape' });
     const paint = () => { for (const b of choices.children) b.setAttribute('aria-checked', String(b.dataset.id === layout)); };
@@ -203,7 +206,7 @@ export function createWatch(root, ctx) {
       h('button', { type: 'button', class: 'choice', role: 'radio', 'data-id': 'portrait', onclick: () => { layout = 'portrait'; paint(); } }, h('strong', {}, 'Vertical (9:16)'), h('span', {}, 'For phones and short-video apps')));
     paint();
     fill(body,
-      h('p', {}, `Records today’s broadcast to a ${type[1].toUpperCase()} file on this device. It plays from the start and records as it goes, so it takes about ${clock(player.totalSeconds / (player.rate || 1))}.`),
+      h('p', {}, `Records today’s broadcast as ${type[1] === 'mp4' ? 'an MP4' : 'a WebM'} file on this device. It plays from the start and records as it goes, so it takes about ${clock(player.totalSeconds / (player.rate || 1))}.`),
       choices,
       hasVoiceFile ? null : h('p', { class: 'warn-note' }, 'This server has no voice of its own right now, so the video will have captions but no sound. (A device voice cannot be recorded.)'),
       h('p', { class: 'muted' }, 'Keep this tab open and on Watch while it records.'),
@@ -217,6 +220,7 @@ export function createWatch(root, ctx) {
     layoutPref = layout;
     fit();
     player.seek(0, { play: false });
+    draw(); // the opening frame, so the file does not begin on whatever was showing before
     const stream = ui.canvas.captureStream(30);
     const audio = ui.rundown.segments.some((s) => s.audioUrl) ? narrationTrack() : null;
     if (audio) stream.addTrack(audio);
