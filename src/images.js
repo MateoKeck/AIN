@@ -12,6 +12,7 @@ import net from 'node:net';
 import path from 'node:path';
 import { DATA_DIR } from './paths.js';
 import { USER_AGENT } from './ingest.js';
+import { isBlocked } from './library.js';
 import { limiter } from './llm.js';
 import { meter } from './meter.js';
 
@@ -24,20 +25,22 @@ const known = new Map();    // id -> { url, group }
 // Which publisher each cached picture came from, kept on disk so a publisher's pictures can be
 // deleted with it even after a restart.
 const OWNERS = path.join(DIR, 'owners.json');
-let owners = null;
-try { const o = JSON.parse(readFileSync(OWNERS, 'utf8')); if (o && typeof o === 'object' && !Array.isArray(o)) owners = o; } catch { /* none yet, or unreadable */ }
-if (!owners) {
-  // No usable record: the first start since owners were recorded (or the record was damaged). Any
-  // picture already cached has no known publisher and could not be deleted with it, so the cache
-  // is emptied once; pictures are fetched again on demand, this time with a record. Writing the
-  // record marks this as done, so later downloads are never touched by it.
-  owners = {};
-  try {
-    mkdirSync(DIR, { recursive: true });
-    for (const f of readdirSync(DIR)) if (!f.startsWith('owners.json')) unlinkSync(path.join(DIR, f));
-    writeFileSync(OWNERS, '{}');
-  } catch (e) { console.warn(`[images] could not prepare the picture cache: ${e.message}`); }
-}
+let owners = {};
+let recorded = false;
+try { const o = JSON.parse(readFileSync(OWNERS, 'utf8')); if (o && typeof o === 'object' && !Array.isArray(o)) { owners = o; recorded = true; } } catch { /* none yet, or unreadable */ }
+// A cached picture is only kept while the record says where it came from. One without an entry
+// could be served but never deleted with its publisher, so it is removed at start-up and fetched
+// again on demand, this time with a record. That covers the first start since owners were
+// recorded, a damaged record (both: nothing is known, so the cache is emptied), and a picture
+// whose entry never reached the disk because the save failed or the server stopped first.
+try {
+  mkdirSync(DIR, { recursive: true });
+  for (const f of readdirSync(DIR)) {
+    if (f.startsWith('owners.json')) continue;
+    if (f.endsWith('.tmp') || !Object.hasOwn(owners, f.split('.')[0])) unlinkSync(path.join(DIR, f));
+  }
+  if (!recorded) writeFileSync(OWNERS, '{}');
+} catch (e) { console.warn(`[images] could not prepare the picture cache: ${e.message}`); }
 // One write-and-rename at a time: overlapping writes to the same temporary file can corrupt it.
 // A failed save is reported and does not hold up the next one.
 let ownersQueue = Promise.resolve();
@@ -71,6 +74,9 @@ export function isPublicUrl(raw) {
 /** Remember a licensed image; returns what the client needs to show it, or null if unusable. */
 export function registerImage(image) {
   if (!image?.url || !isPublicUrl(image.url)) return null;
+  // A story that was being written when its publisher was removed finishes afterwards: its
+  // picture must not be put back on the list.
+  if (image.group && isBlocked(image.group)) return null;
   const id = imageId(image.url);
   known.delete(id);
   known.set(id, { url: image.url, group: image.group || null });
@@ -152,20 +158,27 @@ export async function fetchPublic(url, { hops = 0, lookup, deadline = Date.now()
   } finally { clearTimeout(timer); }
 }
 
+// A download stopped because its publisher was removed. Not a fault of the picture: it is not
+// held against it, so the picture is available straight away if the publisher is allowed back.
+const withdrawnError = () => Object.assign(new Error('its publisher was removed'), { code: 'WITHDRAWN' });
+
 async function download(id, { url, group }, startedAt = removalsOf(group)) {
-  const withdrawn = () => group && removalsOf(group) !== startedAt;
+  const withdrawn = () => group && (removalsOf(group) !== startedAt || isBlocked(group));
+  if (withdrawn()) throw withdrawnError(); // removed while this waited its turn
   const buf = await fetchPublic(url);
   const type = sniff(buf); // trust the bytes, not the header
   if (!type) throw new Error('not an image');
-  if (withdrawn()) throw new Error('its publisher was removed');
+  if (withdrawn()) throw withdrawnError();
   await mkdir(DIR, { recursive: true });
   const file = path.join(DIR, `${id}.${TYPES[type]}`);
   await writeFile(file + '.tmp', buf);
-  if (withdrawn()) { await rm(file + '.tmp', { force: true }); throw new Error('its publisher was removed'); }
+  if (withdrawn()) { await rm(file + '.tmp', { force: true }); throw withdrawnError(); }
   await rename(file + '.tmp', file);
   // The removal can also land while the rename is pending: take the file back out.
-  if (withdrawn()) { await rm(file, { force: true }); throw new Error('its publisher was removed'); }
-  if (group) { owners[id] = group; saveOwners(); }
+  if (withdrawn()) { await rm(file, { force: true }); throw withdrawnError(); }
+  // Every cached picture gets an entry, with or without a publisher: start-up keeps only those.
+  owners[id] = group || '';
+  saveOwners();
   return { buf, type };
 }
 
@@ -176,11 +189,11 @@ export async function imageFor(id) {
     try { const buf = await readFile(path.join(DIR, `${id}.${ext}`)); meter.cache('image', true); return { buf, type: MIME[ext] }; } catch { /* next */ }
   }
   const entry = known.get(id);
-  if (!entry || Date.now() - (failed.get(id) || 0) < 10 * 60 * 1000) return null;
+  if (!entry || (entry.group && isBlocked(entry.group)) || Date.now() - (failed.get(id) || 0) < 10 * 60 * 1000) return null;
   if (inflight.has(id)) return inflight.get(id);
   meter.cache('image', false);
   const startedAt = removalsOf(entry.group); // read now, not when the queue reaches it
-  const job = limit(() => download(id, entry, startedAt)).catch((e) => { failed.set(id, Date.now()); if (failed.size > 2000) failed.clear(); console.warn(`[images] ${id}: ${e.message}`); return null; }).finally(() => inflight.delete(id));
+  const job = limit(() => download(id, entry, startedAt)).catch((e) => { if (e.code !== 'WITHDRAWN') { failed.set(id, Date.now()); if (failed.size > 2000) failed.clear(); } console.warn(`[images] ${id}: ${e.message}`); return null; }).finally(() => inflight.delete(id));
   inflight.set(id, job);
   return job;
 }

@@ -12,6 +12,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { Readable } from 'node:stream';
 import { DATA_DIR } from '../src/paths.js';
+import { removePublisher, unblockPublisher } from '../src/library.js';
 
 const DIR = path.join(DATA_DIR, 'images');
 const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52]);
@@ -75,6 +76,51 @@ test('a publisher removed while its picture is downloading: the picture is not k
   assert.deepEqual(cached(pic.id), [], 'nothing was written');
   await settle();
   assert.equal(owners()[pic.id], undefined);
+
+  // The interruption is not held against the picture: once it is listed again it is fetched
+  // straight away, not after the ten-minute wait that follows a broken picture.
+  images.registerImage({ url: 'http://pictures.example.org/mid-download.png', group: 'removed-publisher' });
+  assert.equal((await images.imageFor(pic.id))?.type, 'image/png');
+  assert.equal(http.get.mock.callCount(), 2);
+});
+
+test('a picture that is not an image is not asked for again straight away', async (t) => {
+  t.mock.method(dns, 'lookup', async () => [{ address: '93.184.216.34', family: 4 }]);
+  t.mock.method(http, 'get', (_url, _opts, onResponse) => {
+    const req = new EventEmitter();
+    req.destroy = () => {};
+    queueMicrotask(() => onResponse(Object.assign(Readable.from([Buffer.from('<html>not a picture</html>')]), { statusCode: 200, headers: {} })));
+    return req;
+  });
+  const pic = images.registerImage({ url: 'http://pictures.example.org/broken.png', group: 'kept-publisher' });
+  assert.equal(await images.imageFor(pic.id), null);
+  assert.equal(await images.imageFor(pic.id), null);
+  assert.equal(http.get.mock.callCount(), 1, 'the wait after a real failure still applies');
+});
+
+test('a blocked publisher: its pictures are neither listed nor fetched, until it is allowed back', async (t) => {
+  const server = pictureServer(t);
+  server.answer(); // nothing to wait for here: every request is answered at once
+  const picture = { url: 'http://pictures.example.org/blocked.png', group: 'blocked-publisher' };
+  t.after(() => unblockPublisher('blocked-publisher'));
+
+  // Listed before the removal, asked for after it (the removal's own clean-up has not run yet).
+  const pic = images.registerImage(picture);
+  removePublisher('blocked-publisher');
+  assert.equal(await images.imageFor(pic.id), null);
+  assert.equal(http.get.mock.callCount(), 0, 'no request goes out for a blocked publisher');
+  images.dropImagesOf('blocked-publisher');
+
+  // A story that was being written when the publisher was removed finishes afterwards.
+  assert.equal(images.registerImage(picture), null, 'its picture is not put back on the list');
+  assert.equal(await images.imageFor(pic.id), null);
+  assert.equal(http.get.mock.callCount(), 0);
+  assert.deepEqual(cached(pic.id), []);
+
+  unblockPublisher('blocked-publisher');
+  assert.equal(images.registerImage(picture)?.id, pic.id, 'allowed back: listed again');
+  assert.equal((await images.imageFor(pic.id))?.type, 'image/png', 'and fetched without a wait');
+  assert.equal(http.get.mock.callCount(), 1);
 });
 
 test('a publisher removed while its picture is being written: the file is taken back out', async (t) => {
