@@ -109,12 +109,22 @@ function switchTab(tab, { push = true } = {}) {
 // ---- data -------------------------------------------------------------------
 /** Fetch the edition and draw the newspaper. Throws if it cannot be loaded. */
 const editions = requestOrder();
-async function fetchEdition(mine = editions.start()) {
-  const edition = await api('/api/edition?' + prefs.query());
+async function fetchEdition({ cleared = false } = {}) {
   // Two requests can be out at once (a narration catching up, a Preferences save). Whichever
   // started later owns the page once it has answered; an older answer arriving after that is
-  // dropped. An older answer is still used while the later request is out, or if it fails:
-  // otherwise a failed request would leave the page with no edition at all.
+  // dropped. An older answer is still used while the later request is out, or if it fails.
+  const mine = editions.start({ cleared });
+  let edition;
+  try {
+    edition = await api('/api/edition?' + prefs.query());
+  } catch (e) {
+    // The page says so only when it has no edition and no other request can still bring one.
+    if (e.message !== 'sign in required' && editions.fail(mine)) {
+      $('app').replaceChildren(h('div', { class: 'empty' }, h('p', {}, 'Could not load your edition. Check your connection and try again.'), h('button', { type: 'button', class: 'primary', onclick: loadEdition }, 'Try again')));
+    }
+    e.request = true; // the request failed (as opposed to drawing its answer)
+    throw e;
+  }
   if (!editions.claim(mine)) return false;
   state.edition = edition;
   state.stories = new Map([...edition.front, ...(edition.developing || []), ...(edition.data || []), ...edition.sections.flatMap((s) => s.stories)].map((s) => [s.id, s]));
@@ -139,15 +149,9 @@ async function loadEdition() {
   $('app').replaceChildren(h('p', { class: 'loading' }, 'Preparing your edition…'));
   dropRundown();
   state.keep.clear();
-  const mine = editions.start();
-  try {
-    await fetchEdition(mine);
-  } catch (e) {
-    // A full load that fails says so, unless a request that started later has already drawn the page.
-    if (e.message !== 'sign in required' && editions.claim(mine)) {
-      $('app').replaceChildren(h('div', { class: 'empty' }, h('p', {}, 'Could not load your edition. Check your connection and try again.'), h('button', { type: 'button', class: 'primary', onclick: loadEdition }, 'Try again')));
-    }
-  }
+  // A failed request has been dealt with by fetchEdition: it puts the notice on the page when
+  // nothing else can fill it. Anything else is a fault in drawing, and is reported.
+  try { await fetchEdition({ cleared: true }); } catch (e) { if (!e.request) console.error(e); }
   // Listen or Watch may have been opened while the edition was loading. The narration asked for
   // then has drawn itself, or will when it arrives: clearing the views here would leave them
   // empty, since nothing asks for it a second time.
