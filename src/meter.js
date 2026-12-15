@@ -60,7 +60,7 @@ const bump = (obj, key, fields) => { const o = (obj[key] ||= {}); for (const [f,
 // ---- recording ----------------------------------------------------------------
 export const meter = {
   llm({ purpose = 'other', inputTokens = 0, outputTokens = 0 }) { bump(today().llm, purpose, { calls: 1, inputTokens, outputTokens }); touch(); },
-  tts({ purpose = 'shared', chars = 0, bytes = 0 }) { bump(today().tts, purpose, { calls: 1, chars, bytes }); touch(); },
+  tts({ purpose = 'shared', chars = 0, bytes = 0, freeChars = 0 }) { bump(today().tts, purpose, { calls: 1, chars, bytes, freeChars }); touch(); }, // chars = billed characters; freeChars = voiced locally at no cost
   cache(kind, hit) { bump(today().cache, kind, hit ? { hit: 1 } : { miss: 1 }); touch(); },
   bytes(kind, n) { if (n > 0) { bump(today().bytes, kind, { n }); touch(); } },
   generated(storyId) { const d = today(); if (!d.generated.includes(storyId)) d.generated.push(storyId); touch(); },

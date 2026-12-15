@@ -1,6 +1,8 @@
 // Derives extra representations of a story from text we already have.
 // Nothing here calls a model or fetches anything: it is free and deterministic.
 
+import { splitSentences } from './text.js';
+
 const MONTH = /(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?\s+$/i;
 const NUMBER = /(?:([$€£])\s?)?(\d[\d,]*(?:\.\d+)?)(?:\s?(%|percent|million|billion|trillion|basis points))?(?![\w.]*\d)(?![a-z])/gi;
 
@@ -8,7 +10,7 @@ const LABEL_STOP = /^(and|or|but|as|after|before|when|while|that|which|who|in|on
 
 export function sentences(text = '') {
   // Split after sentence punctuation only when a new sentence starts, so "4.25 percent" stays whole.
-  return text.split(/(?<=[.!?…]["”']?)\s+(?=[A-Z0-9"“(])/).map((s) => s.trim()).filter((s) => s.length > 3);
+  return splitSentences(text).filter((s) => s.length > 3);
 }
 
 /**

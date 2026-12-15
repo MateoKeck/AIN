@@ -15,8 +15,10 @@ import { ACTIVE_TOPICS } from './sources.js';
 import { BRIEFING } from './policy.js';
 import { countImpressions } from './library.js';
 import { meter } from './meter.js';
+import { dataFor, dataState } from './datadesk.js';
 
 const MAX_CACHE = 300;
+export const STORY_ID = /^(c[a-z0-9]{1,12}|d-[a-z]{2,16})$/;
 const cache = new Map(); // key -> Promise
 const GENERAL = { less: 2, balanced: 3, more: 5 }; // how many general-news front page stories
 
@@ -40,19 +42,21 @@ export function parseProfile(params) {
   const general = GENERAL[params.get('general')] ? params.get('general') : 'balanced';
   const visual = VISUAL_PREFS.includes(params.get('visual')) ? params.get('visual') : 'balanced';
   const length = BRIEFING[params.get('length')] ? params.get('length') : 'standard';
-  const skip = [...new Set((params.get('skip') || '').split(',').filter((id) => /^c[a-z0-9]{1,12}$/.test(id)))].slice(0, 80).sort();
+  const skip = [...new Set((params.get('skip') || '').split(',').filter((id) => STORY_ID.test(id)))].slice(0, 80).sort();
   const tz = (params.get('tz') || '').slice(0, 64);
-  return { topics, interests, general, visual, length, skip, count: clampCount(params.get('count')), tz };
+  const data = params.get('data') !== '0'; // the daily data briefing (markets, earthquakes); on unless switched off
+  return { topics, interests, general, visual, length, skip, count: clampCount(params.get('count')), tz, data };
 }
 
 /** uid: anonymous device id, used only to count active readers for cost reporting. */
 export async function editionFor(profile, { uid } = {}) {
   if (!getState().lastAttemptAt) await refresh();
   const s = getState();
-  const key = `e:${s.updatedAt}:${s.stale}:${profile.topics.join(',')}:${profile.interests.join(',')}:${profile.general}`;
+  const key = `e:${s.updatedAt}:${dataState().updatedAt}:${s.stale}:${profile.topics.join(',')}:${profile.interests.join(',')}:${profile.general}:${profile.data}`;
   const edition = await memo('edition', key, () => buildEdition(
     select(s.assessed, { topics: profile.topics, interests: profile.interests, frontPage: GENERAL[profile.general] }),
-    { id: crypto.createHash('sha256').update(key).digest('hex').slice(0, 16), generatedAt: s.updatedAt || Date.now(), stale: s.stale, notice: s.assessed.length ? null : emptyReason(), topics: profile.topics, interests: profile.interests },
+    { id: crypto.createHash('sha256').update(key).digest('hex').slice(0, 16), generatedAt: s.updatedAt || Date.now(), stale: s.stale, notice: s.assessed.length ? null : emptyReason(), topics: profile.topics, interests: profile.interests,
+      data: profile.data ? dataFor(profile.topics) : [] },
   ));
   if (uid !== undefined) { // a reader actually received this edition
     const ids = storiesOf(edition).map((x) => x.id);

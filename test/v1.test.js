@@ -39,9 +39,13 @@ test('only licensed sources are active; every mainstream publisher is disabled',
   for (const s of ACTIVE_SOURCES) {
     assert.equal(s.permission.status, 'authorized');
     assert.ok(s.permission.license && /^https:\/\//.test(s.permission.licenseUrl) && s.permission.checkedOn, s.id);
-    assert.equal(s.permission.images, false);
+    // Images are off unless the licence covers them, and then they must carry a credit and a licence.
+    const im = s.permission.images;
+    assert.ok(im === false || (im && im.credit && im.license), s.id);
   }
-  for (const id of ['bbc-world', 'nyt-world', 'guardian-world', 'npr-news', 'cnbc', 'techcrunch', 'nasa-news', 'govuk-news']) assert.equal(isAuthorized(src(id)), false, id);
+  for (const id of ['bbc-world', 'nyt-world', 'guardian-world', 'npr-news', 'cnbc', 'techcrunch', 'wikipedia-current', 'noaa-news', 'kremlin-en']) assert.equal(isAuthorized(src(id)), false, id);
+  // NASA forbids attributing AI output to it: its feeds must carry the disclosure line instead.
+  for (const id of ['nasa-news', 'nasa-earth']) assert.match(src(id).disclosure, /Not reviewed or endorsed by NASA/);
   assert.ok(ACTIVE_TOPICS.every((t) => ACTIVE_SOURCES.some((s) => s.topics.includes(t.id))));
 });
 

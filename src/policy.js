@@ -83,6 +83,19 @@ export const TARGETS = { freeUserMonthly: 0.2, premiumUserMonthly: 2.0 };
 // Housekeeping announcements from official feeds that are not news (media logistics etc.).
 export const ROUTINE_RELEASE = /\b(media (advisory|accreditation|invited|availability)|invites? media|to (host|hold) (a )?(media|press|news) (briefing|conference|teleconference|call)|coverage (set|schedule)|schedule (of|for) (events|meetings)|meeting (minutes|agenda)|approval of application|we(’|')?re hiring|job opening|vacanc(y|ies))\b/i;
 
+// Headlines shaped like features, explainers, interviews or opinion rather than news reports.
+// Deliberately narrow: "Will Smith ...", "Court agrees to review ruling" and "Police interview
+// witnesses" are news. Generic words only count as a label ("Analysis: ...", "... | Opinion").
+const FORM_LABEL = '(?:analysis|opinion|commentary|interview|review|perspective|explainer|essay|podcast|q ?& ?a)';
+export const ANALYSIS_TITLE = new RegExp([
+  '^(?:how|why|what|inside|behind|meet|remembering|reflections?|lessons? (?:from|of|in))\\b',
+  '^the (?:case (?:for|against)|story of|rise (?:of|and)|fall of|future of|problem with|trouble with|truth about|fight (?:for|over)|struggle (?:for|over)|battle (?:for|over)|legacy of|art of|politics of|hidden|untold|making of|limits of|myth of)\\b',
+  '\\?\\s*$',
+  `^${FORM_LABEL}\\s*[:|–—-]`,
+  `[:|–—-]\\s*${FORM_LABEL}\\s*$`,
+  '\\b(?:explained|in pictures|photo essay|a guide to|what to know|what we know|deep dive|long read)\\b',
+].join('|'), 'i');
+
 // Impact vocabulary: severity-weighted terms. Highest match wins, extras add a little.
 export const IMPACT_TERMS = [
   { w: 1.0, re: /\b(war|invasion|nuclear|terror(ist|ism)?|attacks?|attacked|assassinat\w+|coup|mass shooting|explosions?|blasts?|earthquakes?|tsunami|pandemic|outbreak|evacuat\w+|state of emergency)\b/i },

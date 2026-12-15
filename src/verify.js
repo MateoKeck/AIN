@@ -12,7 +12,7 @@
 //   excluded   - never shown
 import { TIER_WEIGHT } from './sources.js';
 import { classify } from './topics.js';
-import { ROUTINE_RELEASE } from './policy.js';
+import { ROUTINE_RELEASE, ANALYSIS_TITLE } from './policy.js';
 import { POLICY, IMPACT_TERMS, CONSEQUENCE_TERMS, TIME_SENSITIVE, PRIMARY_ANCHORS, ANONYMOUS_MARKERS, WIRE_MARKERS } from './policy.js';
 
 const clamp = (x, lo = 0, hi = 1) => Math.max(lo, Math.min(hi, x));
@@ -71,6 +71,12 @@ function bestMatchWeight(terms, text) {
   return clamp(hits[0] + 0.05 * (hits.length - 1));
 }
 
+/** Features, explainers, interviews and opinion: recognisable from the headline's shape. */
+export function isAnalysis(a) {
+  if (a.kind === 'official') return false;
+  return a.form === 'analysis' || ANALYSIS_TITLE.test(a.title.trim());
+}
+
 // ---- assessment -------------------------------------------------------------
 
 export function assess(cluster, now = Date.now()) {
@@ -103,7 +109,9 @@ export function assess(cluster, now = Date.now()) {
   const newest = Math.max(...arts.map((a) => a.publishedAt || 0));
   const ageH = Math.max(0, (now - newest) / 3.6e6);
   const recency = Math.pow(0.5, ageH / POLICY.recencyHalfLifeHours);
-  const topics = classify(text, arts.flatMap((a) => a.topicHints || []));
+  const hints = [...new Set(arts.flatMap((a) => a.topicHints || []))];
+  const locked = arts.every((a) => a.topicLock);
+  const topics = classify(text, hints, { allowed: locked ? hints : null, categories: arts.flatMap((a) => a.categories || []) });
   // Impact: headline counts fully, body is discounted, then averaged across the cluster
   // so a stray keyword in one summary cannot make a story "major".
   const I = POLICY.impact;
@@ -124,7 +132,7 @@ export function assess(cluster, now = Date.now()) {
   );
 
   // Gate.
-  const isMajor = impact >= POLICY.major.impactThreshold;
+  const isMajor = impact >= POLICY.major.impactThreshold && !arts.every((a) => isAnalysis(a));
   const std = POLICY.standard;
   const checks = [];
   // name/detail are for us (logs, tuning); `reader` is the plain-language line shown in the app.
@@ -158,12 +166,28 @@ export function assess(cluster, now = Date.now()) {
   const direct = arts.every((a) => a.kind === 'official');
   if (direct) {
     const names = [...new Set(arts.map((a) => a.source))].join(' and ');
-    const what = { government: 'a government body', advocacy: 'an advocacy organization presenting its own position', research: 'a research organization' }[arts[0].orgType] || 'the organization itself';
+    const what = { government: 'a government body', advocacy: 'an advocacy organization presenting its own position', research: 'a research organization', journal: 'a peer-reviewed journal (the study’s own summary)' }[arts[0].orgType] || 'the organization itself';
+    // Some publishers (NASA) do not allow AI output to be attributed to them: use their required disclosure instead.
+    const disclosure = arts.find((a) => a.disclosure)?.disclosure || null;
     status = arts.every((a) => ROUTINE_RELEASE.test(a.title)) ? 'excluded' : 'official';
     checks.length = 0;
     checks.push(
-      { name: 'Direct from source', pass: true, major: false, detail: 'published by the organization itself', reader: `Published directly by ${names}, ${what}` },
+      { name: 'Direct from source', pass: true, major: false, detail: 'published by the organization itself', reader: disclosure || `Published directly by ${names}, ${what}` },
       { name: 'Independent reporting', pass: false, info: true, major: false, detail: 'no newsroom coverage yet', reader: 'Not independently reported by a newsroom; this is the organization’s own account' },
+    );
+  }
+
+  // A feature, explainer or opinion piece from one newsroom is not "unverified breaking news":
+  // it is that outlet's own analysis, and is labeled as such. It never leads the front page
+  // and is never treated as a major story awaiting confirmation.
+  const analysis = !direct && independent === 1 && status !== 'excluded' && arts.every((a) => isAnalysis(a));
+  if (analysis) {
+    const name = arts[0].source;
+    status = 'analysis';
+    checks.length = 0;
+    checks.push(
+      { name: 'Analysis', pass: true, major: false, detail: 'feature / explainer / opinion from a single newsroom', reader: `A feature or analysis piece from ${name}` },
+      { name: 'Independent reporting', pass: false, info: true, major: false, detail: 'one outlet’s own reporting and perspective', reader: 'It reflects that newsroom’s own reporting and perspective, not a consensus of sources' },
     );
   }
 
@@ -186,7 +210,7 @@ export function assess(cluster, now = Date.now()) {
 
   const round = (x) => Math.round(x * 100) / 100;
   return {
-    ...cluster, status, direct, isMajor, independent, bestTier, newest, topics, importance, checks, warnings, conflicts,
+    ...cluster, status, direct, analysis, disclosure: arts.find((a) => a.disclosure)?.disclosure || null, isMajor, independent, bestTier, newest, topics, importance, checks, warnings, conflicts,
     scores: { impact: round(impact), consequence: round(consequence), coverage: round(coverage), verification: round(verification), timeSensitivity: round(timeSensitivity), novelty: round(recency), primaryAnchor: round(primaryAnchor), anonymousRatio: round(anonymousRatio) },
   };
 }
@@ -194,6 +218,24 @@ export function assess(cluster, now = Date.now()) {
 /** Pick the lead (headline) article: best tier, then most recent. */
 export function lead(cluster) {
   return [...cluster.articles].sort((a, b) => a.tier - b.tier || (b.publishedAt || 0) - (a.publishedAt || 0))[0];
+}
+
+/**
+ * Take the first n stories in ranked order, but let any one source group contribute at most `cap`
+ * of them while other groups still have something to offer (multi-newsroom stories are exempt).
+ * If that leaves gaps, they are filled in ranked order, so nothing important is dropped for variety.
+ */
+export function spread(ranked, n, cap = 1) {
+  const used = new Map(), out = [], held = [];
+  for (const c of ranked) {
+    if (out.length >= n) break;
+    const g = c.independent > 1 ? null : (lead(c)?.sourceGroup || lead(c)?.sourceId || null);
+    if (g && (used.get(g) || 0) >= cap) { held.push(c); continue; }
+    if (g) used.set(g, (used.get(g) || 0) + 1);
+    out.push(c);
+  }
+  for (const c of held) { if (out.length >= n) break; out.push(c); }
+  return out.sort((a, b) => ranked.indexOf(a) - ranked.indexOf(b));
 }
 
 /**
@@ -213,7 +255,8 @@ export function select(assessed, { topics = [], interests = [], max = 24, frontP
   const chosen = new Set(topics);
   // General news: the most important verified or direct-from-source stories, whatever the reader's topics.
   // An advocacy group's own post can appear in a topic section, but it never leads the general front page.
-  const front = ok.filter((c) => c.status === 'confirmed' || (c.status === 'official' && c.articles.some((a) => a.orgType !== 'advocacy'))).slice(0, frontPage);
+  // No single organization may fill the front page: one story per source group unless newsrooms confirmed it.
+  const front = spread(ok.filter((c) => c.status === 'confirmed' || (c.status === 'official' && c.articles.some((a) => a.orgType !== 'advocacy'))), frontPage, 1);
   front.forEach((c) => { c.placement = 'front'; });
   // The Developing section is reserved for MAJOR stories that failed the stricter bar.
   // Ordinary single-source stories stay in their topic section with a "Developing" badge.
@@ -236,7 +279,7 @@ export function select(assessed, { topics = [], interests = [], max = 24, frontP
   }
   const perSection = Math.max(2, Math.floor((max - frontPage) / Math.max(1, chosen.size)));
   const out = [];
-  for (const [topic, arr] of sections) out.push({ topic, stories: arr.slice(0, perSection) });
+  for (const [topic, arr] of sections) out.push({ topic, stories: spread(arr, perSection, Math.max(1, Math.ceil(perSection / 2))) });
   out.sort((a, b) => topics.indexOf(a.topic) - topics.indexOf(b.topic));
   if (forYou.length) out.unshift({ topic: 'foryou', stories: forYou });
   return { front, developing: dev, sections: out };
