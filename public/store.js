@@ -7,7 +7,7 @@ const emit = (name, detail) => window.dispatchEvent(new CustomEvent(name, { deta
 export const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
 
 // ---- Preferences -----------------------------------------------------------
-const PREF_DEFAULTS = { topics: null, interests: [], general: 'balanced', count: 12, visual: 'balanced', autoplay: false, length: 'standard', skipSeen: true, onboarded: false };
+const PREF_DEFAULTS = { topics: null, interests: [], described: '', general: 'balanced', count: 12, visual: 'balanced', autoplay: false, length: 'standard', skipSeen: true, speed: 1, theme: 'auto', onboarded: false };
 export const prefs = {
   get() {
     const p = { ...PREF_DEFAULTS, ...get('de:prefs', {}) };
@@ -25,23 +25,28 @@ export const prefs = {
 // ---- Story-level consumption across formats ---------------------------------
 const WEEK = 7 * 24 * 3600 * 1000;
 const SEEN_LABELS = { read: 'You read this', watch: 'You watched this', listen: 'You heard this', scroll: 'Seen in Scroll' };
+// A data story ("d-markets") keeps its id while its figures change every day, so what you saw
+// yesterday must not count as seen today: those are remembered per day.
+const seenKey = (id) => (String(id).startsWith('d-') ? `${id}@${today()}` : id);
 export const seen = {
   all() { return get('de:seen', {}); },
   mark(id, format) {
+    id = seenKey(id);
     const all = this.all();
     if (all[id]?.[format]) return;
     const now = Date.now();
     for (const k of Object.keys(all)) if (now - Math.max(...Object.values(all[k])) > WEEK) delete all[k];
     all[id] = { ...all[id], [format]: now };
     put('de:seen', all);
-    emit('de:seen', { id, format });
+    emit('de:seen', { id: id.split('@')[0], format });
   },
-  formats(id) { return Object.keys(this.all()[id] || {}); },
+  formats(id) { return Object.keys(this.all()[seenKey(id)] || {}); },
   /** Ids of stories already covered in any format (used to leave them out of Listen, Watch and Scroll). */
   ids() { return Object.keys(this.all()); },
   /** "You read this" / "You heard this", ignoring the format the reader is in right now. */
   label(id, current) {
-    const f = ['read', 'watch', 'listen', 'scroll'].find((x) => x !== current && this.all()[id]?.[x]);
+    const mine = this.all()[seenKey(id)];
+    const f = ['read', 'watch', 'listen', 'scroll'].find((x) => x !== current && mine?.[x]);
     return f ? SEEN_LABELS[f] : null;
   },
 };
@@ -54,7 +59,7 @@ export const saved = {
   toggle(story) {
     const all = this.all();
     if (all[story.id]) delete all[story.id];
-    else all[story.id] = { id: story.id, headline: story.headline, summary: story.summary, topics: story.topics, citations: story.citations.map((c) => ({ source: c.source, url: c.url })), savedAt: Date.now() };
+    else all[story.id] = { id: story.id, headline: story.headline, summary: story.summary, topics: story.topics, status: story.status, leadSource: story.leadSource, independentSources: story.independentSources, citations: story.citations.map((c) => ({ source: c.source, url: c.url })), savedAt: Date.now() };
     put('de:saved', all);
     emit('de:saved', { id: story.id, saved: !!all[story.id] });
     return !!all[story.id];

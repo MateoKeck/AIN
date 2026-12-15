@@ -1,60 +1,58 @@
-// READ: the personalized digital newspaper.
-import { $, h, pct, ago, statusEl, saveButton, seenTag } from './dom.js';
+// READ: the personalized digital newspaper. Headlines and summaries on the front page; the
+// full story, its sources and "Why this story?" open in the reader (article.js).
+import { $, h, ago, statusEl, saveButton, seenTag, sourceNames } from './dom.js';
 import { seen } from './store.js';
+import { visualEl } from './visuals.js';
 
 let readObserver = null;
 
-function sourcesPanel(s) {
-  return h('details', { class: 'more' }, h('summary', {}, `Sources (${s.citations.length})`),
-    h('ul', {}, s.citations.map((c) => h('li', {},
-      h('a', { href: /^https?:\/\//i.test(c.url) ? c.url : '#', target: '_blank', rel: 'noopener noreferrer' }, c.source),
-      c.author ? ` (${c.author})` : '', ': ', c.title,
-      h('span', { class: 'tier', title: c.kind === 'official' ? 'Published by the organization itself' : 'Source reliability tier (1 = highest)' }, c.kind === 'official' ? 'Direct' : `T${c.tier}`),
-      c.license ? h('span', { class: 'license' }, ' · ', c.licenseUrl ? h('a', { href: c.licenseUrl, target: '_blank', rel: 'noopener noreferrer' }, c.license) : c.license, ' · summarized') : null,
-    ))));
+function headline(s, ctx, tag) {
+  const a = h('a', { href: '#story-' + s.id, class: 'hed-link' }, s.headline);
+  a.addEventListener('click', (e) => { e.preventDefault(); ctx.openStory(s.id, 'read', s); });
+  return h(tag, { class: 'hed' }, a);
 }
 
-function whyPanel(s) {
-  const sc = s.scores || {};
-  const checks = h('ul', { class: 'checks' }, (s.checks || []).map((c) =>
-    h('li', { class: c.pass ? 'pass' : c.info ? 'info' : 'fail' }, h('span', { class: 'mark' }, c.pass ? '✓' : c.info ? '–' : '✗'), h('span', {}, c.reader || c.name))
-  ));
-  const bars = h('div', { class: 'bars' }, [
-    ['How many people it affects', sc.impact], ['Real-world consequences', sc.consequence], ['How widely it is reported', sc.coverage],
-    ['How well it is verified', sc.verification], ['How urgent it is', sc.timeSensitivity], ['How new it is', sc.novelty],
-  ].map(([label, v]) => h('div', { class: 'bar' }, h('span', {}, label), h('i', { style: `--v:${pct(v)}%` }), h('b', {}, String(pct(v))))));
-  return h('details', { class: 'more' }, h('summary', {}, 'Why this story?'),
-    s.why ? h('p', { class: 'why-you' }, s.why) : null,
-    h('p', { class: 'why-head' }, 'How we checked it'), checks,
-    h('p', { class: 'why-head' }, `Why it ranks where it does: ${pct(s.importance)} out of 100`), bars,
-    h('p', { class: 'why-note' }, 'We rank by importance and verification, never by clicks.'));
+function metaRow(s) {
+  return h('div', { class: 'meta' }, statusEl(s), s.major ? h('span', { class: 'major' }, 'Major story') : null, s.publishedAt ? h('span', {}, ago(s.publishedAt)) : null,
+    s.version > 1 ? h('span', { class: 'updated', title: s.history?.at(-1)?.reason || '' }, `Updated ${ago(s.updatedAt)}`) : null,
+    seenTag(s.id, 'read'));
 }
 
-function storyEl(s, ctx, { lead = false, kicker = true } = {}) {
-  const topic = ctx.labels[(s.topics || [])[0]];
+function actions(s, ctx) {
   const also = ctx.inEpisode(s.id);
-  const el = h('article', { class: 'story' + (lead ? ' lead' : ''), id: 'story-' + s.id, 'data-story': s.id },
+  return h('div', { class: 'story-actions' },
+    saveButton(s, { text: true }),
+    h('button', { type: 'button', class: 'text-btn', onclick: () => ctx.openStory(s.id, 'read', s) }, 'Full story'),
+    also ? h('button', { type: 'button', class: 'text-btn', onclick: () => ctx.openStory(s.id, 'listen', s) }, 'Listen') : null,
+    also ? h('button', { type: 'button', class: 'text-btn', onclick: () => ctx.openStory(s.id, 'watch', s) }, 'Watch') : null);
+}
+
+function storyEl(s, ctx, { lead = false, kicker = true, picture = false } = {}) {
+  const topic = ctx.labels[(s.topics || [])[0]];
+  const photo = s.media?.visual?.type === 'photo' ? s.media.visual : null;
+  const fig = picture && photo ? visualEl(photo, { eager: lead }) : null;
+  const text = h('div', { class: 'story-text' },
     kicker && topic ? h('div', { class: 'kicker' }, topic) : null,
-    h(lead ? 'h2' : 'h3', { class: 'hed' }, s.headline),
+    headline(s, ctx, lead ? 'h2' : 'h3'),
     s.summary ? h('p', { class: 'dek' }, s.summary) : null,
     s.correction ? h('p', { class: 'correction' }, h('strong', {}, 'Correction: '), s.correction.note) : null,
-    (s.warnings || []).length ? h('ul', { class: 'warnings' }, s.warnings.map((w) => h('li', {}, w))) : null,
+    (s.warnings || []).length ? h('ul', { class: 'warnings' }, s.warnings.slice(0, 2).map((w) => h('li', {}, w))) : null,
     s.matched?.length ? h('p', { class: 'matched' }, `Matches your interest: ${s.matched.join(', ')}`) : null,
-    h('div', { class: 'meta' }, statusEl(s), s.major ? h('span', { class: 'major' }, 'Major story') : null, h('span', {}, ago(s.publishedAt)),
-      s.version > 1 ? h('span', { class: 'updated', title: s.history?.at(-1)?.reason || '' }, `Updated ${ago(s.updatedAt)}`) : null,
-      seenTag(s.id, 'read')),
-    h('div', { class: 'story-actions' },
-      saveButton(s, { text: true }),
-      also ? h('button', { type: 'button', class: 'text-btn', onclick: () => ctx.openStory(s.id, 'listen') }, 'Listen') : null,
-      also ? h('button', { type: 'button', class: 'text-btn', onclick: () => ctx.openStory(s.id, 'watch') }, 'Watch') : null),
-    s.article ? h('details', { class: 'more full' }, h('summary', {}, 'Full story'), s.article.split(/\n\s*\n/).map((para) => h('p', { class: 'article-p' }, para)),
-      s.version > 1 && s.history?.length ? h('p', { class: 'why-note' }, `Version ${s.version}. Last change: ${s.history.at(-1).reason}.`) : null) : null,
-    sourcesPanel(s),
-    whyPanel(s)
-  );
-  // Opening the sources or the checks counts as having read the story.
-  el.querySelectorAll('details').forEach((d) => d.addEventListener('toggle', () => { if (d.open) seen.mark(s.id, 'read'); }));
-  return el;
+    metaRow(s),
+    h('p', { class: 'attrib' }, `Sources: ${sourceNames(s, 3)}`),
+    actions(s, ctx));
+  return h('article', { class: 'story' + (lead ? ' lead' : '') + (fig ? ' has-photo' : ''), id: 'story-' + s.id, 'data-story': s.id }, text, fig);
+}
+
+/** A data story: the picture is the story, so it leads. */
+function dataEl(s, ctx) {
+  return h('article', { class: 'story data-story', id: 'story-' + s.id, 'data-story': s.id },
+    h('div', { class: 'kicker' }, s.media?.visual?.title || 'Data'),
+    headline(s, ctx, 'h3'),
+    visualEl(s.media?.visual),
+    s.summary ? h('p', { class: 'dek' }, s.summary) : null,
+    metaRow(s),
+    actions(s, ctx));
 }
 
 function sectionHead(id, title, { dev = false, note } = {}) {
@@ -65,31 +63,47 @@ export function renderRead(edition, ctx) {
   const app = $('app');
   const nav = $('sectionNav');
   const developing = edition.developing || [];
+  const data = edition.data || [];
   app.replaceChildren();
   nav.replaceChildren();
   readObserver?.disconnect();
 
-  if (!edition.front.length && !edition.sections.length && !developing.length) {
+  if (!edition.front.length && !edition.sections.length && !developing.length && !data.length) {
     app.append(h('p', { class: 'empty' }, edition.notice || 'No verified stories yet. Check back shortly.'));
     return;
   }
 
-  nav.append(h('a', { href: '#top' }, 'Top Stories'));
-  if (edition.front.length) app.append(h('div', { class: 'front' }, edition.front.map((s, i) => storyEl(s, ctx, { lead: i === 0 }))));
+  const jump = (id, label, cls) => {
+    const a = h('a', { href: '#' + id, class: cls }, label);
+    a.addEventListener('click', (e) => { e.preventDefault(); document.getElementById(id)?.scrollIntoView({ block: 'start' }); });
+    nav.append(a);
+  };
+
+  if (edition.front.length) {
+    jump('front', 'Top Stories');
+    const [lead, ...rest] = edition.front;
+    app.append(h('div', { class: 'front', id: 'front' }, storyEl(lead, ctx, { lead: true, picture: true }), rest.length ? h('div', { class: 'front-rest' }, rest.map((s) => storyEl(s, ctx, { picture: true }))) : null));
+  }
+
+  if (data.length) {
+    jump('numbers', 'By the Numbers');
+    app.append(sectionHead('numbers', 'By the Numbers', { note: 'Today’s figures, taken straight from official open data.' }));
+    app.append(h('div', { class: 'cols data-cols' }, data.map((s) => dataEl(s, ctx))));
+  }
 
   if (developing.length) {
-    nav.append(h('a', { href: '#developing', class: 'dev' }, 'Developing'));
+    jump('developing', 'Developing', 'dev');
     app.append(sectionHead('developing', 'Developing: not yet fully verified', { dev: true, note: 'Important stories that have not yet passed our verification checks. Details may change.' }));
     app.append(h('div', { class: 'cols' }, developing.map((s) => storyEl(s, ctx))));
   }
   for (const sec of edition.sections) {
     const label = ctx.labels[sec.topic] || sec.topic;
-    nav.append(h('a', { href: '#sec-' + sec.topic }, label));
+    jump('sec-' + sec.topic, label);
     app.append(sectionHead('sec-' + sec.topic, label, sec.topic === 'foryou' ? { note: 'Stories matching the interests you told us about.' } : {}));
-    app.append(h('div', { class: 'cols' }, sec.stories.map((s) => storyEl(s, ctx, { kicker: sec.topic === 'foryou' }))));
+    app.append(h('div', { class: 'cols' }, sec.stories.map((s) => storyEl(s, ctx, { kicker: sec.topic === 'foryou', picture: true }))));
   }
 
-  // A story counts as read once it has been on screen for a few seconds.
+  // A story counts as read once its summary has been on screen for a few seconds.
   if ('IntersectionObserver' in window) {
     const timers = new Map();
     readObserver = new IntersectionObserver((entries) => {
@@ -103,7 +117,7 @@ export function renderRead(edition, ctx) {
   }
 }
 
-/** Bring one story into view (used when another format says "Read full story"). */
+/** Bring one story into view on the front page. */
 export function revealStory(id) {
   const el = document.getElementById('story-' + id);
   if (!el) return false;

@@ -29,7 +29,7 @@ const SECURITY = {
   'x-content-type-options': 'nosniff',
   'referrer-policy': 'no-referrer',
   'x-robots-tag': 'noindex, nofollow',
-  'content-security-policy': "default-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
+  'content-security-policy': "default-src 'self'; img-src 'self' data:; media-src 'self' blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
 };
 // Reachable without signing in: only what the sign-in page itself needs.
 const PUBLIC_PATHS = new Set(['/login', '/login.js', '/styles.css', '/icon.svg', '/manifest.webmanifest', '/api/login']);

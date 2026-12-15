@@ -4,7 +4,10 @@
 import { splitSentences } from './text.js';
 
 const MONTH = /(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?\s+$/i;
-const NUMBER = /(?:([$€£])\s?)?(\d[\d,]*(?:\.\d+)?)(?:\s?(%|percent|million|billion|trillion|basis points))?(?![\w.]*\d)(?![a-z])/gi;
+const NUMBER = /(?:([$€£])\s?)?(\d[\d,]*(?:\.\d+)?)(?:\s?(%|percent|million|billion|trillion|basis points|bn\b|[MB]\b))?(?![\w.]*\d)(?![a-z])/gi;
+const SHORT_UNIT = { m: 'million', b: 'billion', bn: 'billion' };
+// "Section 230", "Article 5", "Flight 370": a reference, not a quantity.
+const REFERENCE = /\b(?:section|article|rule|title|chapter|no\.?|number|page|flight|route|resolution|act|form|part|phase|step|level|grade|room|gate|channel|version)\s$/i;
 
 const LABEL_STOP = /^(and|or|but|as|after|before|when|while|that|which|who|in|on|at|of|to|for|by|with|from|over|the|a|an|is|are|was|were|has|have|had|will|would|could|said|says)$/i;
 
@@ -24,20 +27,29 @@ export function keyNumbers(text = '', max = 3) {
     NUMBER.lastIndex = 0;
     let m;
     while ((m = NUMBER.exec(sentence)) && out.length < max) {
-      const [raw, currency, digits, unit] = m;
+      const [raw, currency, rawDigits, rawUnit] = m;
+      if (rawUnit && SHORT_UNIT[rawUnit.toLowerCase()] && !currency) continue; // "5 M" without a currency is not money
+      const unit = rawUnit ? SHORT_UNIT[rawUnit.toLowerCase()] || rawUnit : rawUnit;
+      const digits = rawDigits.replace(/,+$/, '');                        // "43," at a clause end is 43
       const n = Number(digits.replace(/,/g, ''));
       const before = sentence.slice(0, m.index);
+      const strong = !!(unit || currency);
       if (MONTH.test(before)) continue;                                   // "December 7"
-      if (!unit && !currency && /^(19|20)\d\d$/.test(digits)) continue;   // years
-      if (!unit && !currency && n < 10) continue;                         // "three days", "2 sources"
+      if (!strong && /^(19|20)\d\d$/.test(digits)) continue;              // years
+      if (!strong && n < 10) continue;                                    // "three days", "2 sources"
       const value = (currency || '') + digits + (unit ? (unit === '%' ? '%' : ' ' + unit.toLowerCase()) : '');
       if (seen.has(value)) continue;
-      seen.add(value);
-      const after = sentence.slice(m.index + raw.length).replace(/^[\s,]+/, '');
+      const tail = sentence.slice(m.index + raw.length - (rawDigits.length - digits.length));
+      const after = tail.replace(/^[\s,]+/, '');
       // Label = the words right after the figure, up to the first connecting word ("12,000 units | are").
       const words = (after.match(/^[A-Za-z][A-Za-z'’-]*(?:\s+[A-Za-z][A-Za-z'’-]*){0,3}/) || [''])[0].split(/\s+/).filter(Boolean);
       const stop = words.findIndex((w) => LABEL_STOP.test(w));
-      out.push({ value, label: (stop === -1 ? words : words.slice(0, stop)).slice(0, 3).join(' '), context: sentence });
+      const label = (stop === -1 ? words : words.slice(0, stop)).slice(0, 3).join(' ');
+      // A bare count only means something with a noun after it. "Anton Zalesov, 43, a dual..." is an
+      // age, "Section 230" a reference, "COP31" a name: none of them is a figure worth a card.
+      if (!strong && (!label || /^,/.test(tail) || /[A-Za-z#-]$/.test(before) || REFERENCE.test(before))) continue;
+      seen.add(value);
+      out.push({ value, label, context: sentence });
     }
   }
   return out;

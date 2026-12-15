@@ -1,10 +1,35 @@
 {
-  "name": "The Daily Edition",
-  "short_name": "Daily Edition",
-  "description": "A verified, cited daily newspaper built around your topics.",
+  "name": "AINA",
+  "short_name": "AINA",
+  "description": "One personalized daily edition. Four ways to stay informed: read, listen, watch or scroll.",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#ffffff",
   "theme_color": "#ffffff",
-  "icons": [{ "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }]
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "Read",
+      "url": "/#read"
+    },
+    {
+      "name": "Listen",
+      "url": "/#listen"
+    },
+    {
+      "name": "Watch",
+      "url": "/#watch"
+    },
+    {
+      "name": "Scroll",
+      "url": "/#scroll"
+    }
+  ]
 }

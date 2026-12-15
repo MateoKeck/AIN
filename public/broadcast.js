@@ -254,16 +254,22 @@ export class Broadcast {
     c.fillText((s.kicker || 'News').toUpperCase().split('').join(' '), text.x, text.y + 14);
     c.globalAlpha = 1;
 
-    // Headline: as large as fits in up to four lines.
-    let size = portrait ? 50 : 54, lines = [];
-    for (; size >= 32; size -= 4) {
+    // Headline and caption share the text area: the headline is as large as it can be while
+    // still leaving room for at least two caption lines (so nothing ever runs into the footer).
+    const capSize = portrait ? 29 : 26;
+    const capLh = capSize * 1.4;
+    const area = text.bottom - (text.y + 30);
+    const maxLines = portrait ? (H >= 1180 ? 5 : 4) : 4;
+    let size = portrait ? 50 : 54, lines = [], lh = 0;
+    for (; size >= 26; size -= 4) {
       c.font = `700 ${size}px ${SERIF}`;
-      const maxLines = portrait ? (H >= 1180 ? 5 : 4) : 4;
       lines = wrapLines(c, s.headline, text.w, maxLines);
+      lh = Math.round(size * 1.14);
       const cut = lines.at(-1)?.endsWith('…');
-      if (!cut && lines.length <= (portrait ? maxLines : size > 44 ? 3 : 4)) break;
+      const fits = lines.length * lh + 34 + 2 * capLh <= area;
+      if (fits && !cut && lines.length <= (portrait ? maxLines : size > 44 ? 3 : 4)) break;
+      if (size <= 30 && fits) break; // small enough: accept an ellipsis rather than shrink further
     }
-    const lh = Math.round(size * 1.14);
     let y = text.y + 30 + size;
     c.fillStyle = '#fff';
     lines.forEach((l, i) => {
@@ -275,18 +281,19 @@ export class Broadcast {
     c.globalAlpha = 1;
 
     // Caption: the sentence being spoken.
-    const capTop = y - lh + 44;
-    const capSize = portrait ? 29 : 26;
+    const capTop = y - lh + 34;
     c.font = `400 ${capSize}px ${SANS}`;
-    const maxCap = Math.max(2, Math.min(portrait ? 6 : 5, Math.floor((text.bottom - capTop) / (capSize * 1.4))));
-    const capLines = wrapLines(c, frame.caption || s.sub || '', text.w - 22, maxCap);
-    const ac = ease((t - 0.45) / 0.5);
-    c.globalAlpha = ac;
-    c.fillStyle = color;
-    c.fillRect(text.x, capTop + 4, 4, capLines.length * capSize * 1.4 - 8);
-    c.fillStyle = 'rgba(255,255,255,0.9)';
-    capLines.forEach((l, i) => c.fillText(l, text.x + 22, capTop + capSize + i * capSize * 1.4));
-    c.globalAlpha = 1;
+    const maxCap = Math.min(portrait ? 6 : 5, Math.floor((text.bottom - capTop) / capLh));
+    if (maxCap >= 1) {
+      const capLines = wrapLines(c, frame.caption || s.sub || '', text.w - 22, maxCap);
+      const ac = ease((t - 0.45) / 0.5);
+      c.globalAlpha = ac;
+      c.fillStyle = color;
+      c.fillRect(text.x, capTop + 4, 4, capLines.length * capLh - 8);
+      c.fillStyle = 'rgba(255,255,255,0.9)';
+      capLines.forEach((l, i) => c.fillText(l, text.x + 22, capTop + capSize + i * capLh));
+      c.globalAlpha = 1;
+    }
 
     // Visual panel.
     const ap = ease((t - 0.15) / 0.6);

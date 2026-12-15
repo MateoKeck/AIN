@@ -16,6 +16,7 @@ export class Voice {
     this.paused = false;
     this.muted = false;
     this.elapsed = 0;
+    this.rate = 1;
     this.timer = null;
     this.audio.addEventListener('timeupdate', () => { if (this.mode === 'audio' && this.audio.duration) this.#set(this.audio.currentTime / this.audio.duration); });
     this.audio.addEventListener('ended', () => { if (this.mode === 'audio') this.#done(); });
@@ -34,6 +35,8 @@ export class Voice {
       this.mode = 'audio';
       this.audio.muted = muted;
       this.audio.src = seg.audioUrl;
+      this.audio.defaultPlaybackRate = this.rate; // survives the load that follows
+      this.audio.playbackRate = this.rate;
       this.cb.onWaiting?.(true);
       this.audio.play().catch((e) => { if (token === this.token && e.name !== 'AbortError') this.#fallback(token); });
     } else this.#fallback(token);
@@ -47,6 +50,7 @@ export class Voice {
     if (synth && window.SpeechSynthesisUtterance && !this.muted) {
       this.mode = 'speech';
       const u = new SpeechSynthesisUtterance(this.seg.text);
+      u.rate = this.rate;
       u.onboundary = (e) => { if (token === this.token) this.#set(Math.max(this.fraction, e.charIndex / this.seg.text.length)); };
       u.onend = () => { if (token === this.token && this.mode === 'speech') this.#done(); };
       u.onerror = (e) => { if (token === this.token && this.mode === 'speech' && e.error !== 'interrupted' && e.error !== 'canceled') this.mode = 'silent'; };
@@ -58,7 +62,7 @@ export class Voice {
     this.timer = setInterval(() => {
       if (token !== this.token) return clearInterval(this.timer);
       if (this.paused) return;
-      this.elapsed += 0.2;
+      this.elapsed += 0.2 * this.rate;
       const est = this.elapsed / this.seg.seconds;
       if (this.mode === 'silent') { if (est >= 1) this.#done(); else this.#set(est); }
       else if (this.mode === 'speech') this.#set(Math.max(this.fraction, Math.min(0.97, est)));
@@ -77,6 +81,13 @@ export class Voice {
     this.paused = false;
     if (this.mode === 'audio') this.audio.play().catch(() => {});
     if (this.mode === 'speech') window.speechSynthesis.resume();
+  }
+
+  /** Playback speed. Applies at once to an audio file; a device voice picks it up on the next segment. */
+  setRate(rate) {
+    this.rate = Math.max(0.5, Math.min(2, Number(rate) || 1));
+    this.audio.defaultPlaybackRate = this.rate;
+    this.audio.playbackRate = this.rate;
   }
 
   setMuted(muted) {
@@ -138,6 +149,17 @@ export class Player extends EventTarget {
   }
 
   toggle() { if (this.playing) this.pause(); else this.play(); }
+
+  /** Stop and go back to the start (the mini player's close button). */
+  stop() {
+    this.voice.stop();
+    Object.assign(this, { index: 0, playing: false, started: false, ended: false, waiting: false, fraction: 0 });
+    this.#emit('segment');
+    this.#emit('state');
+  }
+
+  setRate(rate) { this.voice.setRate(rate); this.#emit('state'); }
+  get rate() { return this.voice.rate; }
 
   seek(i, { play = this.playing } = {}) {
     if (!this.segments.length) return;

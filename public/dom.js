@@ -16,6 +16,12 @@ export function h(tag, attrs = {}, ...children) {
   return el;
 }
 
+/** Replace an element's children, ignoring null/false (unlike replaceChildren, which prints "null"). */
+export function fill(el, ...children) {
+  el.replaceChildren(...children.flat(2).filter((c) => c != null && c !== false));
+  return el;
+}
+
 export const pct = (x) => Math.round((x || 0) * 100);
 export const clock = (sec) => { sec = Math.max(0, Math.round(sec)); return `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`; };
 export const minutes = (sec) => { const m = Math.max(1, Math.round(sec / 60)); return `about ${m} min`; };
@@ -27,8 +33,8 @@ export function ago(ts) {
   return hrs < 24 ? `${hrs}h ago` : `${Math.round(hrs / 24)}d ago`;
 }
 
-export async function api(path) {
-  const res = await fetch(path);
+export async function api(path, opts) {
+  const res = await fetch(path, opts);
   if (res.status === 401) { location.href = '/login'; throw new Error('sign in required'); }
   if (!res.ok) throw new Error(String(res.status));
   return res.json();
@@ -40,11 +46,25 @@ const ICONS = {
   pause: '<path d="M6 5h4v14H6zM14 5h4v14h-4z"/>',
   prev: '<path d="M6 5h2v14H6zM20 5v14L9 12z"/>',
   next: '<path d="M16 5h2v14h-2zM4 5l11 7-11 7z"/>',
-  save: '<path d="M6 3h12v18l-6-4-6 4z" fill="none" stroke="currentColor" stroke-width="2"/>',
+  save: '<path d="M6 3h12v18l-6-4-6 4z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/>',
   saved: '<path d="M6 3h12v18l-6-4-6 4z"/>',
   sound: '<path d="M4 9v6h4l5 4V5L8 9z"/><path d="M16 8a5 5 0 010 8" fill="none" stroke="currentColor" stroke-width="2"/>',
   muted: '<path d="M4 9v6h4l5 4V5L8 9z"/><path d="M16 9l5 6M21 9l-5 6" fill="none" stroke="currentColor" stroke-width="2"/>',
   full: '<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" fill="none" stroke="currentColor" stroke-width="2"/>',
+  read: '<path d="M4 5h7a2 2 0 012 2v12a2 2 0 00-2-2H4zM20 5h-5a2 2 0 00-2 2v12a2 2 0 012-2h5z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>',
+  listen: '<path d="M4 14v-2a8 8 0 0116 0v2" fill="none" stroke="currentColor" stroke-width="1.8"/><rect x="3" y="13" width="4.5" height="7" rx="1.5"/><rect x="16.5" y="13" width="4.5" height="7" rx="1.5"/>',
+  watch: '<rect x="3" y="5" width="18" height="12" rx="2" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M10 8.5v5l4.5-2.5zM8 20h8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>',
+  scroll: '<rect x="6" y="3" width="12" height="18" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M9.5 9l2.5-2.5L14.5 9M9.5 15l2.5 2.5 2.5-2.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>',
+  settings: '<path d="M4 7h10M18 7h2M4 17h2M10 17h10" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><circle cx="16" cy="7" r="2.2" fill="none" stroke="currentColor" stroke-width="1.8"/><circle cx="8" cy="17" r="2.2" fill="none" stroke="currentColor" stroke-width="1.8"/>',
+  back: '<path d="M15 5l-7 7 7 7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>',
+  close: '<path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>',
+  download: '<path d="M12 4v11M7 11l5 5 5-5M5 20h14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>',
+  record: '<circle cx="12" cy="12" r="6"/>',
+  stop: '<rect x="6" y="6" width="12" height="12" rx="2"/>',
+  check: '<path d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>',
+  rotate: '<rect x="8" y="3" width="8" height="14" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M4 14a8 8 0 008 7M20 14a8 8 0 01-3 5.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>',
+  external: '<path d="M14 5h5v5M19 5l-8 8M11 7H6v11h11v-5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>',
+  info: '<circle cx="12" cy="12" r="8.5" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M12 11v5.5M12 7.6v.4" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>',
 };
 export function icon(name) {
   const s = h('span', { class: 'icon', 'aria-hidden': 'true' });
@@ -57,11 +77,21 @@ export function setIcon(btn, name, label) {
   btn.title = label;
 }
 
-/** The one-line verification status, identical in every format. Returns { text, kind }. */
+/**
+ * The verification status of a story, identical in every format.
+ * Returns { kind, short, text, detail }: kind is the CSS class and colour, short is a badge,
+ * text is the one-line label, detail is the plain-language sentence explaining it.
+ */
 export function statusOf(s) {
-  if (s.status === 'confirmed') return { kind: 'confirmed', short: 'Confirmed', text: `✓ Confirmed · ${s.independentSources} sources` };
-  if (s.status === 'official') return { kind: 'official', short: 'Direct from source', text: `Direct from source · ${s.leadSource}` };
-  return { kind: 'developing', short: 'Not yet verified', text: s.independentSources === 1 ? 'Developing · single source' : `Developing · ${s.independentSources} sources, not verified` };
+  const n = s.independentSources || 1;
+  if (s.status === 'confirmed') return { kind: 'confirmed', short: 'Confirmed', text: `✓ Confirmed · ${n} sources`, detail: `${n} independent newsrooms reported this.` };
+  if (s.status === 'data') return { kind: 'data', short: 'Official data', text: `Official data · ${sourceNames(s, 2)}`, detail: 'Figures taken directly from official open data. No one’s interpretation is added.' };
+  if (s.status === 'analysis') return { kind: 'analysis', short: 'Analysis', text: `Analysis · ${s.leadSource}`, detail: 'A feature or explainer from one newsroom, not a breaking news report.' };
+  if (s.status === 'official') {
+    if (s.disclosure) return { kind: 'official', short: 'Public release', text: `Public release · ${s.leadSource}`, detail: s.disclosure };
+    return { kind: 'official', short: 'Direct from source', text: `Direct from source · ${s.leadSource}`, detail: 'Published by the organization itself. Not independently reported.' };
+  }
+  return { kind: 'developing', short: 'Not yet verified', text: n === 1 ? 'Developing · single source' : `Developing · ${n} sources, not verified`, detail: n === 1 ? 'Only one newsroom has reported this so far.' : 'Reported by several newsrooms, but it has not passed our checks yet.' };
 }
 export const statusEl = (s) => { const st = statusOf(s); return h('span', { class: st.kind }, st.text); };
 
@@ -102,11 +132,34 @@ window.addEventListener('de:seen', (e) => document.querySelectorAll(`[data-seen=
   el.hidden = !label;
 }));
 
+// Same rules as the server's splitter (src/text.js): never break inside "U.S.", "Dr." or "4.25".
+const ABBREV = /(?:\b(?:Mr|Mrs|Ms|Dr|Prof|Sen|Rep|Gov|Gen|St|Mt|No|vs|etc|Inc|Ltd|Co|Corp|Jr|Sr|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)\.|\b(?:e\.g|i\.e|a\.m|p\.m)\.|(?:^|[\s(“"])[A-Z]\.|(?:\b[A-Z]\.){2,})$/;
+export function sentencesOf(text = '') {
+  const parts = String(text).split(/(?<=[.!?…]["”’')\]]?)\s+(?=["“‘(\[]?[A-Z0-9])/);
+  const out = [];
+  for (const p of parts) {
+    if (out.length && ABBREV.test(out[out.length - 1])) out[out.length - 1] += ' ' + p;
+    else out.push(p);
+  }
+  return out;
+}
+
 /** Which sentence of the narration is being spoken at this point (drives captions). */
 export function captionAt(text, fraction) {
-  const parts = text.split(/(?<=[.!?…]["”']?)\s+(?=[A-Z0-9"“(])/);
+  const parts = sentencesOf(text);
   const target = fraction * text.length;
   let run = 0;
   for (const p of parts) { run += p.length + 1; if (target < run) return p; }
   return parts.at(-1) || '';
+}
+
+/** A safe external link: only http(s), always opens in a new tab without a referrer. */
+export function extLink(url, ...children) {
+  return h('a', { href: /^https?:\/\//i.test(url || '') ? url : '#', target: '_blank', rel: 'noopener noreferrer' }, ...children);
+}
+
+/** A button with an icon and, optionally, a visible label. */
+export function iconButton(name, label, { cls = 'icon-btn', text = false, onclick } = {}) {
+  const b = h('button', { type: 'button', class: cls, 'aria-label': label, title: label, onclick }, icon(name), text ? h('span', {}, label) : null);
+  return b;
 }
