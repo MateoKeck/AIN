@@ -187,7 +187,11 @@ async function download(id, { url, group }, startedAt = removalsOf(group)) {
 /** The picture for a registered id: { buf, type } or null. Fetched once, then served from disk. */
 export async function imageFor(id) {
   if (!/^[a-f0-9]{24}$/.test(id)) return null;
-  const owner = owners[id];
+  // While this picture is being downloaded its file can already be on disk without a recorded
+  // owner. A second request waits for that download instead of reading the file early.
+  if (inflight.has(id)) return inflight.get(id);
+  // The publisher to check after the read: the recorded owner, or the one it is listed under.
+  const owner = owners[id] || known.get(id)?.group;
   const removedBefore = owner ? removalsOf(owner) : 0;
   for (const ext of Object.keys(MIME)) {
     let buf;
@@ -199,7 +203,7 @@ export async function imageFor(id) {
   }
   const entry = known.get(id);
   if (!entry || (entry.group && isBlocked(entry.group)) || Date.now() - (failed.get(id) || 0) < 10 * 60 * 1000) return null;
-  if (inflight.has(id)) return inflight.get(id);
+  if (inflight.has(id)) return inflight.get(id); // started while this request was looking on disk
   meter.cache('image', false);
   const startedAt = removalsOf(entry.group); // read now, not when the queue reaches it
   const job = limit(() => download(id, entry, startedAt)).catch((e) => { if (e.code !== 'WITHDRAWN') { failed.set(id, Date.now()); if (failed.size > 2000) failed.clear(); } console.warn(`[images] ${id}: ${e.message}`); return null; }).finally(() => inflight.delete(id));

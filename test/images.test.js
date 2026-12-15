@@ -8,7 +8,7 @@ import fsp from 'node:fs/promises';
 import http from 'node:http';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { Readable } from 'node:stream';
 import { DATA_DIR } from '../src/paths.js';
@@ -179,5 +179,46 @@ test('a publisher removed while its cached picture is being read: the bytes are 
   t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
 
   assert.equal(await images.imageFor(pic.id), null);
+  assert.deepEqual(cached(pic.id), []);
+});
+
+test('a second request during a download waits for it instead of reading the file early', async (t) => {
+  const server = pictureServer(t);
+  const pic = images.registerImage({ url: 'http://pictures.example.org/twice.png', group: 'kept-publisher' });
+  // The second request arrives when the file has its final name but its owner is not recorded yet.
+  let second;
+  const realRename = fsp.rename;
+  t.mock.method(fsp, 'rename', async (from, to) => {
+    await realRename(from, to);
+    if (String(to).endsWith(`${pic.id}.png`)) second = images.imageFor(pic.id);
+  });
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+
+  const first = images.imageFor(pic.id);
+  await server.asked;
+  server.answer();
+  const got = await first;
+  assert.equal(got?.type, 'image/png');
+  assert.equal(await second, got, 'the same result as the download, not a separate read of the file');
+  assert.equal(http.get.mock.callCount(), 1);
+});
+
+test('a cached picture with no recorded owner yet is still checked against the publisher it is listed under', async (t) => {
+  const pic = images.registerImage({ url: 'http://pictures.example.org/unrecorded.png', group: 'listed-publisher' });
+  mkdirSync(DIR, { recursive: true });
+  writeFileSync(path.join(DIR, `${pic.id}.png`), PNG); // on disk, but nothing in the record
+  assert.equal(owners()[pic.id], undefined);
+  assert.equal((await images.imageFor(pic.id))?.type, 'image/png', 'served while the publisher stands');
+
+  const realRead = fsp.readFile;
+  t.mock.method(fsp, 'readFile', async (file, ...rest) => {
+    const buf = await realRead(file, ...rest);
+    if (String(file).endsWith(`${pic.id}.png`)) images.dropImagesOf('listed-publisher');
+    return buf;
+  });
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+  assert.equal(await images.imageFor(pic.id), null, 'removed during the read: the bytes are not sent');
   assert.deepEqual(cached(pic.id), []);
 });
