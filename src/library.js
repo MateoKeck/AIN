@@ -32,6 +32,8 @@ try { db = shape(JSON.parse(readFileSync(FILE, 'utf8'))); } catch { /* first run
 
 const inflight = new Map();
 const turns = new Map(); // story id -> number of the newest write in progress
+const lastStored = new Map(); // story id -> number of the newest write that was stored
+let turnSeq = 0;
 let timer = null;
 function touch() { if (!timer) { timer = setTimeout(flushLibrary, 2000); timer.unref?.(); } }
 export function flushLibrary() {
@@ -101,12 +103,14 @@ export function bodyFor(c, generate, now = Date.now()) {
   const key = c.id + '|' + material;
   if (inflight.has(key)) { meter.cache('story', true); return inflight.get(key); }
   meter.cache('story', false);
-  const turn = (turns.get(c.id) || 0) + 1;
+  const turn = ++turnSeq; // never reused, so a finished write can forget its entry without an older one mistaking itself for the newest
   turns.set(c.id, turn);
   const p = generate().then((body) => {
     // A newer write for this story began while this one was running (its facts moved again):
     // the newer one decides what is stored, so an older answer can never overwrite it.
-    if (turns.get(c.id) !== turn && r.body) return present(r);
+    if ((turns.get(c.id) !== turn || (lastStored.get(c.id) || 0) > turn) && r.body) return present(r);
+    lastStored.set(c.id, turn);
+    if (lastStored.size > 5000) lastStored.delete(lastStored.keys().next().value);
     // Same facts, new text (writer upgrade or an AI retry): not a new version of the story.
     // Records written before the text itself was tracked compare on everything else.
     const rest = (f) => JSON.stringify({ ...f, text: undefined });
@@ -208,14 +212,32 @@ export function correctStory(id, { headline, summary, article, note, clear } = {
  * remembered as removed (with the addresses of its reports) so the next refresh cannot bring it
  * back under the same or a new id. `exists` says the story is live even if never written here.
  */
-export function removeStory(id, { urls = [], exists = false, now = Date.now() } = {}) {
+export function removeStory(id, { urls = [], exists = false, now = Date.now(), until = null } = {}) {
   const had = !!db.stories[id] || exists || urls.length > 0;
   drop(id);
-  if (had) db.removed[id] = { at: now, urls: [...new Set(urls)].slice(0, 60) };
+  // `until`: when the removal lapses by itself (a daily data story keeps the same id every day, so
+  // taking down today's must not silence the rest of the week). Otherwise the retention period applies.
+  if (had) db.removed[id] = { at: now, urls: [...new Set(urls)].slice(0, MAX_REMOVED_URLS), ...(until ? { until } : {}) };
   flushLibrary();
   return had;
 }
-export const isRemoved = (id) => Object.hasOwn(db.removed, id);
+const MAX_REMOVED_URLS = 200;
+const lapsed = (x, now) => (x.until ? x.until <= now : false);
+export const isRemoved = (id, now = Date.now()) => Object.hasOwn(db.removed, id) && !lapsed(db.removed[id], now);
+/**
+ * Reports that were clustered with a removed story's reports belong to that removal from now on.
+ * Without this the story would come back, under a new id, as soon as the original reports aged
+ * out of their feeds and only the later ones were left.
+ */
+export function extendRemoval(urls) {
+  const target = Object.values(db.removed).find((x) => (x.urls || []).some((u) => urls.includes(u)));
+  if (!target) return false;
+  const merged = [...new Set([...target.urls, ...urls])].slice(-MAX_REMOVED_URLS);
+  if (merged.length === target.urls.length) return false;
+  target.urls = merged;
+  touch();
+  return true;
+}
 /** Addresses of every report that belonged to a removed story. */
 export const removedUrls = () => new Set(Object.values(db.removed).flatMap((x) => x.urls || []));
 export const removedStories = () => Object.entries(db.removed).map(([id, x]) => ({ id, at: x.at, reports: (x.urls || []).length }));
@@ -256,7 +278,7 @@ export function maintain({ allowedGroups, now = Date.now() } = {}) {
   const cutoff = now - LIBRARY.retentionDays * 86400000;
   for (const r of Object.values(db.stories)) if (r.lastSeenAt < cutoff) { drop(r.id); expired++; }
   // A removal is remembered for as long as a story could still be in any feed, then forgotten.
-  for (const [id, x] of Object.entries(db.removed)) if (x.at < cutoff) { delete db.removed[id]; expired++; }
+  for (const [id, x] of Object.entries(db.removed)) if (x.at < cutoff || lapsed(x, now)) { delete db.removed[id]; expired++; }
   const ids = Object.keys(db.stories);
   if (ids.length > LIBRARY.maxStories) ids.sort((a, b) => db.stories[a].lastSeenAt - db.stories[b].lastSeenAt).slice(0, ids.length - LIBRARY.maxStories).forEach((id) => { drop(id); expired++; });
   const audioDeleted = pruneAudio(LIBRARY.audioRetentionDays * 86400000, now);
@@ -284,5 +306,5 @@ export function listStories() {
 }
 
 /** Test helper. */
-export function resetLibrary() { db = shape(); inflight.clear(); turns.clear(); }
+export function resetLibrary() { db = shape(); inflight.clear(); turns.clear(); lastStored.clear(); }
 export function reloadLibraryFromDisk() { flushLibrary(); db = shape(JSON.parse(readFileSync(FILE, 'utf8'))); inflight.clear(); turns.clear(); }

@@ -56,7 +56,7 @@ export async function editionFor(profile, { uid } = {}) {
   const s0 = getState();
   if (!s0.updatedAt && (!s0.lastAttemptAt || s0.refreshing)) await refresh();
   const s = getState();
-  const key = `e:${s.updatedAt}:${dataState().updatedAt}:${s.stale}:${profile.topics.join(',')}:${profile.interests.join(',')}:${profile.general}:${profile.data}`;
+  const key = `e:${s.updatedAt}:${s.rev}:${dataState().updatedAt}:${s.stale}:${profile.topics.join(',')}:${profile.interests.join(',')}:${profile.general}:${profile.data}`;
   const edition = await memo('edition', key, () => buildEdition(
     select(s.assessed, { topics: profile.topics, interests: profile.interests, frontPage: GENERAL[profile.general] }),
     { id: crypto.createHash('sha256').update(key).digest('hex').slice(0, 16), generatedAt: s.updatedAt || Date.now(), stale: s.stale, notice: s.assessed.length ? null : emptyReason(), topics: profile.topics, interests: profile.interests,

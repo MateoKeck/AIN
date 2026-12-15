@@ -45,6 +45,7 @@ export function understand(text, available) {
   // celebrities") is negative throughout, until a new "I ..." clause starts.
   // "everything except politics" and "science but not sport" read as "..., not politics".
   const plain = String(text || '')
+    .replace(/\b(?:e\.g\.|i\.e\.|etc\.?|a\.k\.a\.)(?=[\s,;:)]|$)/gi, ', ') // "e.g. space": the abbreviation is not part of the interest
     .replace(/\b(?:[A-Za-z]\.){2,}/g, (m) => m.replace(/\./g, '').toUpperCase() + ' ') // "U.S." and "A.I." are not sentence ends
     .replace(/\b(?:anything|everything|all)\s+but\s+/gi, 'everything, not ')
     .replace(/\s+(?:except(?: for)?|excluding|apart from|other than|but not|without)\s+/gi, ', not ');

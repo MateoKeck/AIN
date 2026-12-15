@@ -64,6 +64,13 @@ test('the sign-in limiter cannot be dodged with a made-up address, and never gro
   assert.equal(clientIp(req('2001:db8:aa:bb:1:2:3:4'), false), clientIp(req('2001:db8:aa:bb:ffff::9'), false));
   assert.notEqual(clientIp(req('2001:db8:aa:bb::1'), false), clientIp(req('2001:db8:aa:cc::1'), false));
 
+  // However the address is abbreviated, the same /64 is the same visitor.
+  assert.equal(clientIp(req('2001:db8::a:b:c:1'), false), clientIp(req('2001:db8:0:0:f:b:c:2'), false));
+  assert.equal(clientIp(req('2001:db8:1::5'), false), clientIp(req('2001:db8:1:0:5::6'), false));
+  assert.equal(clientIp(req('2001:0db8:0001:0000::1'), false), '2001:db8:1:0::/64');
+  assert.equal(clientIp(req('::1'), false), '0:0:0:0::/64');
+  assert.equal(clientIp(req('fe80::1%en0'), false), 'fe80:0:0:0::/64');
+
   resetAttempts();
   const t = 1_000_000;
   for (let i = 0; i < 8; i++) assert.equal(allowAttempt('a', t), true);
@@ -75,6 +82,12 @@ test('the sign-in limiter cannot be dodged with a made-up address, and never gro
   for (let i = 0; i < 20000; i++) if (allowAttempt('flood-' + i, t)) allowed++;
   assert.ok(allowed <= 300, `shared ceiling held (${allowed} allowed)`);
   assert.ok(trackedAddresses() <= 5000, `table stayed bounded (${trackedAddresses()})`);
+  // One address hammering the form uses up its own allowance, not everyone's.
+  resetAttempts();
+  let through = 0;
+  for (let i = 0; i < 1000; i++) if (allowAttempt('hammer', t)) through++;
+  assert.equal(through, 8);
+  assert.equal(allowAttempt('someone-else', t), true, 'another visitor can still sign in');
   // A correct sign-in gives its own guesses back to the shared allowance.
   resetAttempts();
   for (let i = 0; i < 5; i++) allowAttempt('typo', t);

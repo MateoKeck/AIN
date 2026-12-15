@@ -44,9 +44,13 @@ export function validSession(cookieHeader = '', now = Date.now()) {
 /** Returns false once an address has made too many wrong guesses in the window. */
 export function allowAttempt(ip, now = Date.now()) {
   if (everyone.resetAt < now) everyone = { count: 0, resetAt: now + WINDOW_MS };
-  if (++everyone.count > MAX_GLOBAL) return false;
   const a = attempts.get(ip);
-  if (a && a.resetAt >= now) return ++a.count <= MAX_ATTEMPTS;
+  // An address that is already locked out is refused here and adds nothing to the shared count,
+  // so one address hammering the form cannot use up everyone else's allowance.
+  if (a && a.resetAt >= now && a.count >= MAX_ATTEMPTS) { a.count++; return false; }
+  if (everyone.count >= MAX_GLOBAL) return false;
+  everyone.count++;
+  if (a && a.resetAt >= now) { a.count++; return true; }
   if (attempts.size >= MAX_TRACKED) {
     // Forget windows that have ended; if that is not enough, forget the oldest. The table never grows past its cap.
     for (const [k, v] of attempts) if (v.resetAt < now) attempts.delete(k);
@@ -58,7 +62,7 @@ export function allowAttempt(ip, now = Date.now()) {
 /** A correct code gives that address a clean slate (and takes its guesses back out of the shared count). */
 export function clearAttempts(ip) {
   const a = attempts.get(ip);
-  if (a) everyone.count = Math.max(0, everyone.count - a.count);
+  if (a) everyone.count = Math.max(0, everyone.count - Math.min(a.count, MAX_ATTEMPTS));
   attempts.delete(ip);
 }
 /** Test helper. */

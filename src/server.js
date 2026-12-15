@@ -73,7 +73,11 @@ async function compress(req, headers, body, kept) {
   if (!enc) return body;
   headers['content-encoding'] = enc;
   if (!kept) return ENCODERS[enc](body);
-  return (kept[enc] ||= ENCODERS[enc](body, 9)); // a promise, shared by everyone who asks meanwhile
+  if (!kept[enc]) {
+    kept[enc] = ENCODERS[enc](body, 9); // a promise, shared by everyone who asks meanwhile
+    kept[enc].catch(() => { delete kept[enc]; }); // a failure is not remembered: the next request tries again
+  }
+  return kept[enc];
 }
 
 /** Never rejects: a response that cannot be written is logged and closed, so no caller needs to await it. */
@@ -99,8 +103,16 @@ const TRUST_PROXY = /^(1|true|yes)$/i.test(process.env.TRUST_PROXY || '');
 export function clientIp(req, trustProxy = TRUST_PROXY) {
   const forwarded = trustProxy ? String(req.headers['x-forwarded-for'] || '').split(',').map((x) => x.trim()).filter(Boolean).at(-1) : '';
   let ip = forwarded || req.socket.remoteAddress || 'unknown';
-  ip = ip.replace(/^::ffff:(?=\d+\.\d+\.\d+\.\d+$)/i, '');
-  return ip.includes(':') ? ip.toLowerCase().split(':').slice(0, 4).join(':') + '::/64' : ip;
+  ip = ip.replace(/^::ffff:(?=\d+\.\d+\.\d+\.\d+$)/i, '').replace(/%.*$/, ''); // IPv4 written as IPv6; interface suffix
+  return ip.includes(':') ? prefix64(ip) : ip;
+}
+/** The first 64 bits of an IPv6 address, written one way however the address was abbreviated. */
+function prefix64(ip) {
+  const [head, tail] = ip.toLowerCase().split('::');
+  const left = head ? head.split(':') : [];
+  const right = tail ? tail.split(':') : [];
+  const groups = tail === undefined ? left : [...left, ...Array(Math.max(0, 8 - left.length - right.length)).fill('0'), ...right];
+  return groups.slice(0, 4).map((g) => g.replace(/^0+(?=.)/, '')).join(':') + '::/64';
 }
 
 function readBody(req, max = 2048) {

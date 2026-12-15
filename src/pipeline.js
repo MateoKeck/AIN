@@ -5,12 +5,13 @@ import { ingestAll } from './ingest.js';
 import { cluster } from './cluster.js';
 import { assess } from './verify.js';
 import { ACTIVE_SOURCES } from './sources.js';
-import { maintain, isBlocked, isRemoved, removedUrls, removeStory } from './library.js';
+import { maintain, isBlocked, isRemoved, removedUrls, removeStory, extendRemoval } from './library.js';
 import { refreshData, dataState, dropDataStory } from './datadesk.js';
 import { pruneImages } from './images.js';
 import { LIBRARY } from './policy.js';
 
-const state = { articles: [], assessed: [], updatedAt: 0, lastAttemptAt: 0, stale: false, report: [], refreshing: null, lastMaintenance: null };
+// rev: counts every change to the story set, including editors' removals that fetch nothing new.
+const state = { articles: [], assessed: [], updatedAt: 0, lastAttemptAt: 0, stale: false, rev: 0, report: [], refreshing: null, lastMaintenance: null };
 
 /** Replace the current story set. Used by refresh(), by publisher removal, and by tests. */
 export function setArticles(articles, now = Date.now()) {
@@ -19,7 +20,12 @@ export function setArticles(articles, now = Date.now()) {
   // story), and then every cluster that holds one of them is dropped whole.
   const gone = removedUrls();
   state.articles = articles.filter((a) => !isBlocked(a.sourceGroup));
-  state.assessed = cluster(state.articles).filter((c) => !isRemoved(c.id) && !c.articles.some((a) => gone.has(a.url))).map((c) => assess(c, now));
+  state.assessed = cluster(state.articles).filter((c) => {
+    const held = c.articles.some((a) => gone.has(a.url));
+    if (held) extendRemoval(c.articles.map((a) => a.url)); // the reports that joined it are removed with it, for good
+    return !held && !isRemoved(c.id);
+  }).map((c) => assess(c, now));
+  state.rev++;
   state.updatedAt = now;
   state.lastAttemptAt = now;
   state.stale = false;
@@ -68,16 +74,23 @@ export function carryForward(previous, fresh, report, now, sources = ACTIVE_SOUR
 export function takeDownStory(id, now = Date.now()) {
   const live = state.assessed.find((c) => c.id === id);
   const data = dataState().stories.some((s) => s.id === id);
-  const had = removeStory(id, { urls: live ? live.articles.map((a) => a.url) : [], exists: data, now });
+  // A data story keeps one id from day to day: its removal covers today's figures, not next week's.
+  const had = removeStory(id, { urls: live ? live.articles.map((a) => a.url) : [], exists: data, now, until: data && !live ? now + 24 * 3600 * 1000 : null });
   if (!had) return false;
   if (data) dropDataStory(id);
   if (live) recluster(now);
   return true;
 }
 
-/** Assess the reports we hold again (after an editor removed or restored something). The new timestamp invalidates every assembled edition. */
+/**
+ * Assess the reports we hold again (after an editor removed or restored something). Nothing new
+ * was fetched, so the edition's "updated" time and its out-of-date notice stay as they were;
+ * `rev` is what tells the personal editor to assemble editions afresh.
+ */
 export function recluster(now = Date.now()) {
-  setArticles(state.articles, Math.max(now, state.updatedAt + 1));
+  const { updatedAt, lastAttemptAt, stale } = state;
+  setArticles(state.articles, now);
+  Object.assign(state, { updatedAt: updatedAt || now, lastAttemptAt: lastAttemptAt || now, stale });
 }
 
 /** Take a publisher's reports out of the live story set immediately (after library.removePublisher). */

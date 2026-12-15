@@ -75,8 +75,9 @@ all visitors share one allowance of eight wrong codes per 15 minutes. Leave it u
 app is reached directly, because a visitor could then fake the header.
 
 The limiter also has a ceiling of 300 wrong codes per 15 minutes from all addresses together.
-That stops a distributed guessing run; the trade-off is that such a run can briefly block new
-sign-ins (people already signed in are unaffected). Choose a long access code.
+Only guesses that got past the per-visitor limit count toward it, so one address cannot use it
+up. It stops a distributed guessing run; the trade-off is that such a run, from many addresses,
+can briefly block new sign-ins (people already signed in are unaffected). Choose a long access code.
 
 To withdraw access, change `ACCESS_CODE` (or `SESSION_SECRET`) and restart: every existing
 session ends.

@@ -91,12 +91,14 @@ function switchTab(tab, { push = true } = {}) {
   // Leaving the reader for another tab: its history entry becomes the tab's entry (replaced below).
   // Stepping back instead would land on the previous tab and switch away again.
   const wasReading = reader.isOpen();
-  reader.close({ pop: false });
+  const sameTab = tab === state.tab;
+  // Back to the tab the reader was opened from: step back off the reader's history entry, as the Back button would.
+  reader.close({ pop: wasReading && sameTab });
   state.tab = tab;
   document.body.dataset.tab = tab;
   for (const t of TABS) $('view-' + t).hidden = t !== tab;
   document.querySelectorAll('.tabs a').forEach((a) => { if (a.dataset.tab === tab) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); });
-  if ((push && location.hash !== '#' + tab) || (wasReading && history.state?.reader)) history.replaceState(null, '', '#' + tab);
+  if ((push && location.hash !== '#' + tab) || (wasReading && !sameTab && history.state?.reader)) history.replaceState(null, '', '#' + tab);
   if (tab === 'listen' || tab === 'watch') ensureRundown();
   if (tab === 'scroll') scroll.show(); else scroll.hide();
   if (tab === 'watch') watch.show(); else watch.hide();

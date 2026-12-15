@@ -2,7 +2,7 @@
 // Built from today's edition, pinned once per day, and it ends. There is no "load more",
 // no comments, no followers, no streaks, and nothing plays on to the next card by itself.
 import { h, api, ago, minutes, statusOf, statusEl, sourceNames, saveButton, seenTag, captionAt, setIcon } from './dom.js';
-import { prefs, seen, saved, daily } from './store.js';
+import { prefs, seen, saved, daily, today } from './store.js';
 import { Voice } from './player.js';
 import { Broadcast, sceneFor } from './broadcast.js';
 import { visualEl } from './visuals.js';
@@ -13,6 +13,7 @@ export function createScroll(root, ctx) {
   let d = null;          // today's pinned feed + progress (persisted)
   let builtFor = '';     // identity of the pinned feed the DOM currently shows
   let loading = null;    // the request for today's feed, while one is out
+  let loadingKey = '';   // the preferences that request was made for
   let pages = [];        // [cover, ...cards, done]
   let active = -1;
   let dwell = null;
@@ -67,16 +68,21 @@ export function createScroll(root, ctx) {
     const found = daily.get(key);
     const pinned = found?.feed?.cards?.length ? found : null; // an empty feed is never kept
     // Keep working with the object already on screen (it holds the live progress) while it is still today's.
-    if (!(d && identity(d) === identity(pinned))) d = pinned;
+    if (pinned) { if (!(d && identity(d) === identity(pinned))) d = pinned; }
+    // Nothing stored (site data blocked, storage full): the feed held in memory still serves, for today and these preferences.
+    else if (!(d && d.key === key && d.date === today() && d.feed?.cards?.length)) d = null;
     if (!d) {
-      if (loading) return loading; // one request, however many times the tab is opened meanwhile
+      if (loading && loadingKey === key) return loading; // one request, however many times the tab is opened meanwhile
       root.replaceChildren(h('p', { class: 'loading' }, 'Preparing today’s Scroll…'));
       const skip = ctx.skipIds();
-      loading = (async () => {
+      loadingKey = key;
+      const mine = (loading = (async () => {
         // Stories already covered elsewhere are left out when the day's feed is first built; the pin keeps it stable after that.
-        let feed;
-        try { feed = await api('/api/feed?' + key + '&skip=' + skip); }
-        catch { root.replaceChildren(h('div', { class: 'empty' }, h('p', {}, 'Could not load your Scroll. Check your connection and try again.'), h('button', { type: 'button', class: 'primary', onclick: show }, 'Try again'))); return; }
+        let feed = null;
+        try { feed = await api('/api/feed?' + key + '&skip=' + skip); } catch { /* reported below */ }
+        if (loading !== mine) return; // preferences changed while this was out: the newer request is in charge
+        loading = null;
+        if (!feed) { root.replaceChildren(h('div', { class: 'empty' }, h('p', {}, 'Could not load your Scroll. Check your connection and try again.'), h('button', { type: 'button', class: 'primary', onclick: show }, 'Try again'))); return; }
         if (!feed.cards?.length) {
           // Nothing to show is not worth remembering: an empty feed pinned now would hide the stories that arrive later today.
           builtFor = '';
@@ -85,7 +91,7 @@ export function createScroll(root, ctx) {
         }
         d = daily.pin(key, feed);
         if (ctx.tab() === 'scroll') show();
-      })().finally(() => { loading = null; });
+      })());
       return loading;
     }
     if (builtFor !== identity(d)) build();

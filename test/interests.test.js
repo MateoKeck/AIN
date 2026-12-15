@@ -71,3 +71,11 @@ test('every section the newsroom offers can be reached by describing it', () => 
     assert.ok(understand(phrases[t.id], ACTIVE_TOPICS).topics.includes(t.id), `"${phrases[t.id]}" selects ${t.id}`);
   }
 });
+
+test('"e.g." and "i.e." are not part of what someone is interested in', () => {
+  assert.deepEqual(u('e.g. space and AI rules').interests, ['space', 'AI rules']);
+  const r = u('science, e.g. black holes, i.e. astronomy, etc.');
+  assert.ok(r.interests.includes('black holes'), JSON.stringify(r.interests));
+  assert.ok(!r.interests.some((x) => /^(EG|IE|etc)\b/i.test(x)), JSON.stringify(r.interests));
+  assert.ok(u('U.S. politics, e.g. the Senate').topics.includes('us'), 'real abbreviations still work beside it');
+});

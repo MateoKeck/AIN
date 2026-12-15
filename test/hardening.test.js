@@ -18,6 +18,7 @@ import { storiesOf, sourceWords, ungroundedNumbers, sourceExcerpts } from '../sr
 import { isPublicUrl, isBlockedAddress } from '../src/images.js';
 import { forSystemVoice } from '../src/tts.js';
 import { parseQuakes, setDataStories, dataState, dropDataGroup, DATA_SOURCES } from '../src/datadesk.js';
+import { attributionLine } from '../src/script.js';
 import { keyNumbers } from '../src/media.js';
 import { resetMeter } from '../src/meter.js';
 import { LIBRARY } from '../src/policy.js';
@@ -295,4 +296,75 @@ test('an earthquake with no magnitude yet is left out, not counted as magnitude 
     { id: 'b', properties: { mag: 5.1, place: 'elsewhere', time: now }, geometry: { coordinates: [11, 21, 5] } },
   ] });
   assert.deepEqual(quakes.map((q) => q.id), ['b']);
+});
+
+// ---- follow-ups from the second review ---------------------------------------------------------
+test('a removal outlives the reports it was made from', () => {
+  const first = report('bbc-world', 'Harbour bridge closed after cargo ship strikes pillar', 'A cargo ship struck a pillar of the harbour bridge on Monday, closing it to traffic, the port authority said.');
+  const later = report('guardian-world', 'Cargo ship strikes harbour bridge pillar, closing crossing', 'The harbour bridge was closed to traffic after a cargo ship struck one of its pillars, the port authority said.');
+  setArticles([first], now);
+  const target = getState().assessed[0];
+  assert.equal(takeDownStory(target.id, now), true);
+  // A second outlet reports it while the first report is still in its feed: clustered together, dropped together.
+  setArticles([first, later], now + 1000);
+  assert.equal(getState().assessed.length, 0);
+  // Then the first report rolls out of its (short) feed. The later one alone must not bring the story back.
+  setArticles([later], now + 2000);
+  assert.equal(getState().assessed.length, 0, 'the report that joined the removed story was removed with it');
+  restoreStory(target.id);
+  recluster();
+  assert.equal(getState().assessed.length, 1);
+});
+
+test('removing a daily data story covers today, not the rest of the week', () => {
+  setArticles(news(), now);
+  setDataStories([{ id: 'd-markets', topics: ['business'], citations: [{ source: DATA_SOURCES.treasury.name }] }]);
+  assert.equal(takeDownStory('d-markets', now), true);
+  assert.equal(dataState().stories.length, 0);
+  assert.equal(isRemoved('d-markets', now + 3600 * 1000), true, 'still down an hour later (the next data refresh)');
+  assert.equal(isRemoved('d-markets', now + 25 * 3600 * 1000), false, 'tomorrow’s figures are a new story');
+  // A news story's removal has no such expiry.
+  const target = find(getState().assessed, /Ceasefire agreed/);
+  takeDownStory(target.id, now);
+  assert.equal(isRemoved(target.id, now + 25 * 3600 * 1000), true);
+  setDataStories([]);
+});
+
+test('an editor’s removal does not make an out-of-date edition look fresh', () => {
+  setArticles(news(), now - 3600 * 1000);
+  const s = getState();
+  s.stale = true; // the feeds have been unreachable since
+  const before = { updatedAt: s.updatedAt, rev: s.rev };
+  takeDownStory(find(s.assessed, /Ceasefire agreed/).id);
+  assert.equal(s.stale, true, 'still marked out of date');
+  assert.equal(s.updatedAt, before.updatedAt, 'nothing was fetched, so the "updated" time has not moved');
+  assert.ok(s.rev > before.rev, 'but editions are assembled afresh');
+  s.stale = false;
+});
+
+test('three overlapping writes of one story: the newest is the one kept', async () => {
+  const c = find(cluster(news()).map((x) => assess(x, now)), /Ceasefire agreed/);
+  let finishA;
+  const a = bodyFor(c, () => new Promise((resolve) => { finishA = () => resolve(body(1)); }));       // oldest, slow
+  await bodyFor({ ...c, status: 'developing' }, () => Promise.resolve(body(2)));                       // finishes at once
+  let finishC;
+  const third = bodyFor({ ...c, status: 'confirmed', independent: 9 }, () => new Promise((resolve) => { finishC = () => resolve(body(3)); })); // newest
+  finishA();
+  assert.equal((await a).headline, 'H2', 'the oldest answer arrives late and is not stored');
+  finishC();
+  assert.equal((await third).headline, 'H3');
+  const stored = await bodyFor({ ...c, status: 'confirmed', independent: 9 }, () => Promise.reject(new Error('should not be called')));
+  assert.equal(stored.headline, 'H3');
+});
+
+test('the spoken source line names newsrooms as newsrooms and releases as releases', () => {
+  const cite = (source, kind) => ({ source, kind });
+  const mixed = { status: 'developing', independentSources: 1, warnings: [], citations: [cite('NASA', 'official'), cite('Universe Today', 'newsroom')] };
+  assert.equal(attributionLine(mixed), 'So far this is reported only by Universe Today, and has not been confirmed by other newsrooms.');
+  const confirmed = { status: 'confirmed', independentSources: 2, warnings: [], citations: [cite('NASA', 'official'), cite('BBC News', 'newsroom'), cite('The Guardian', 'newsroom')] };
+  assert.equal(attributionLine(confirmed), 'Confirmed by 2 independent newsrooms, including BBC News and The Guardian.');
+  const analyses = { status: 'analysis', independentSources: 2, warnings: [], citations: [cite('Global Voices', 'newsroom'), cite('360info', 'newsroom')] };
+  assert.match(attributionLine(analyses), /^These are analysis pieces from Global Voices and 360info/);
+  const one = { status: 'analysis', independentSources: 1, warnings: [], citations: [cite('Global Voices', 'newsroom')] };
+  assert.match(attributionLine(one), /^This is an analysis piece from Global Voices/);
 });
