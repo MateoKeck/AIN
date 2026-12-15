@@ -23,6 +23,7 @@ import { dataState, dropDataGroup, DATA_SOURCES } from './datadesk.js';
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'public');
 const PORT = Number(process.env.PORT || 3000);
 // Private by default: with no ACCESS_CODE the app is reachable from this computer only.
+const SHUTDOWN_GRACE_MS = 8000;
 const HOST = process.env.HOST || (authRequired() ? '0.0.0.0' : '127.0.0.1');
 const REFRESH_MS = 30 * 60 * 1000;
 const MANUAL_REFRESH_MIN_MS = 60 * 1000;
@@ -316,5 +317,12 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   });
   // Stopping the server (a deploy, Ctrl-C, `docker stop`) must not lose the last few seconds of the
   // library, the usage figures or audio timings: exiting normally lets each module write its file.
-  for (const sig of ['SIGTERM', 'SIGINT']) process.once(sig, () => { server.close(); process.exit(0); });
+  // Requests in progress (an episode being built, a page being compressed) get a few seconds to
+  // finish; `docker stop` allows ten before it kills the process.
+  for (const sig of ['SIGTERM', 'SIGINT']) process.once(sig, () => {
+    const exit = () => process.exit(0);
+    server.close(exit);
+    server.closeIdleConnections?.(); // kept-alive connections with nothing in flight would hold close() open
+    setTimeout(exit, SHUTDOWN_GRACE_MS).unref();
+  });
 }

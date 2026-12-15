@@ -29,7 +29,9 @@ export function originOf(a) {
 
 const UNIT_ALIASES = { dead: 'deaths', deaths: 'deaths', death: 'deaths', killed: 'deaths', injured: 'injured', missing: 'missing', casualties: 'casualties', people: 'people', percent: '%', '%': '%', million: 'million', billion: 'billion', points: 'points', votes: 'votes' };
 // Digit runs are bounded so a pathological string of digits cannot make matching slow.
-const FIGURE_RE = /(?<![\d,])(\d[\d,]{0,17}(?:\.\d{1,6})?)\s{0,3}(%|percent|million|billion|dead|deaths?|killed|injured|missing|casualties|points|votes)\b/gi;
+// A match never starts inside a number (after a digit, a comma or a decimal point), so a figure
+// that does not fit is skipped whole rather than read as its last few digits.
+const FIGURE_RE = /(?<![\d,])(?<!\d\.)(\d[\d,]{0,17}(?:\.\d{1,12})?)\s{0,3}(%|percent|million|billion|dead|deaths?|killed|injured|missing|casualties|points|votes)\b/gi;
 const NUMBER_FIRST_UNIT = /(?:kill(?:s|ed|ing)|injur(?:es|ed|ing))\s+(?:at least\s+|about\s+|more than\s+)?(\d[\d,]{0,17})/gi;
 
 export function figuresOf(text) {

@@ -61,6 +61,11 @@ export function createScroll(root, ctx) {
 
   // What is on screen was built for this day, these preferences and this feed.
   const identity = (x) => (x ? `${x.date}|${x.key}|${x.feed?.generatedAt || 0}|${x.feed?.cards?.length || 0}` : '');
+  // The pin fixes which cards the day has; their words follow the newsroom. This is how the cards
+  // on screen know that a story has since been corrected or rewritten.
+  const wording = (s) => (s ? `${s.version || 0}.${s.correction?.at || 0}.${s.headline}.${s.summary}` : '');
+  const revisions = (x) => (x?.feed?.cards || []).map((c) => wording(ctx.story(c.storyId))).join('|');
+  const drawn = (x) => identity(x) + '#' + revisions(x);
 
   async function show() {
     const p = prefs.get();
@@ -94,7 +99,7 @@ export function createScroll(root, ctx) {
       })());
       return loading;
     }
-    if (builtFor !== identity(d)) build();
+    if (builtFor !== drawn(d)) build();
     clearInterval(clockTimer);
     clockTimer = setInterval(() => {
       if (ctx.tab() !== 'scroll' || document.hidden || !d || d.done) return;
@@ -251,7 +256,7 @@ export function createScroll(root, ctx) {
 
   // ---- build ------------------------------------------------------------------
   function build() {
-    builtFor = identity(d);
+    builtFor = drawn(d);
     active = -1;
     sizer?.disconnect();
     const { feed } = d;

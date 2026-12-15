@@ -83,6 +83,16 @@ test('a number that is not in the sources gets the AI text thrown away', async (
   assert.equal(toClaude().length, 1);
 });
 
+test('digits in a newsroom\'s name are attribution, not an unsupported number', async () => {
+  const c = ceasefire();
+  c.articles = c.articles.map((a, i) => (i === 0 ? { ...a, source: '360info' } : a));
+  claudeReply = () => ({ status: 200, text: JSON.stringify({ ...good, summary: '360info reports that ' + good.summary }) });
+  assert.equal((await writeStory(c)).generatedBy, 'claude');
+  resetLibrary();
+  claudeReply = () => ({ status: 200, text: JSON.stringify({ ...good, summary: '360info reports that 360 monitors will be deployed. ' + good.summary }) });
+  assert.equal((await writeStory(c)).generatedBy, 'extractive', 'the same digits as a claimed fact are still checked');
+});
+
 test('broken or failed model replies fall back to the source text instead of failing the edition', async () => {
   for (const reply of [{ status: 200, text: 'I cannot help with that.' }, { status: 200, text: '{"headline": 12, "summary": ""}' }, { status: 529, text: '' }]) {
     resetLibrary();

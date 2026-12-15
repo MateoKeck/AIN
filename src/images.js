@@ -7,7 +7,7 @@ import dns from 'node:dns/promises';
 import http from 'node:http';
 import https from 'node:https';
 import { readdirSync, readFileSync, statSync, unlinkSync } from 'node:fs';
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import net from 'node:net';
 import path from 'node:path';
 import { DATA_DIR } from './paths.js';
@@ -26,7 +26,18 @@ const known = new Map();    // id -> { url, group }
 const OWNERS = path.join(DIR, 'owners.json');
 let owners = {};
 try { owners = JSON.parse(readFileSync(OWNERS, 'utf8')); } catch { /* none yet */ }
-const saveOwners = () => writeFile(OWNERS + '.tmp', JSON.stringify(owners)).then(() => rename(OWNERS + '.tmp', OWNERS)).catch(() => {});
+// One write-and-rename at a time: overlapping writes to the same temporary file can corrupt it.
+// A failed save is reported and does not hold up the next one.
+let ownersQueue = Promise.resolve();
+const saveOwners = () => (ownersQueue = ownersQueue.then(async () => {
+  await mkdir(DIR, { recursive: true });
+  await writeFile(OWNERS + '.tmp', JSON.stringify(owners));
+  await rename(OWNERS + '.tmp', OWNERS);
+}).catch((e) => console.warn(`[images] could not save the record of picture owners: ${e.message}`)));
+// Counts publisher removals, so a download that was already under way when its publisher was
+// removed does not put the picture back.
+const removals = new Map(); // group -> number of times removed
+const removalsOf = (group) => removals.get(group) || 0;
 const inflight = new Map();
 const failed = new Map();   // id -> time of last failure (don't hammer a broken image)
 const limit = limiter(4);
@@ -129,14 +140,19 @@ export async function fetchPublic(url, { hops = 0, lookup, deadline = Date.now()
   } finally { clearTimeout(timer); }
 }
 
-async function download(id, { url, group }) {
+async function download(id, { url, group }, startedAt = removalsOf(group)) {
+  const withdrawn = () => group && removalsOf(group) !== startedAt;
   const buf = await fetchPublic(url);
   const type = sniff(buf); // trust the bytes, not the header
   if (!type) throw new Error('not an image');
+  if (withdrawn()) throw new Error('its publisher was removed');
   await mkdir(DIR, { recursive: true });
   const file = path.join(DIR, `${id}.${TYPES[type]}`);
   await writeFile(file + '.tmp', buf);
+  if (withdrawn()) { await rm(file + '.tmp', { force: true }); throw new Error('its publisher was removed'); }
   await rename(file + '.tmp', file);
+  // The removal can also land while the rename is pending: take the file back out.
+  if (withdrawn()) { await rm(file, { force: true }); throw new Error('its publisher was removed'); }
   if (group) { owners[id] = group; saveOwners(); }
   return { buf, type };
 }
@@ -151,7 +167,8 @@ export async function imageFor(id) {
   if (!entry || Date.now() - (failed.get(id) || 0) < 10 * 60 * 1000) return null;
   if (inflight.has(id)) return inflight.get(id);
   meter.cache('image', false);
-  const job = limit(() => download(id, entry)).catch((e) => { failed.set(id, Date.now()); if (failed.size > 2000) failed.clear(); console.warn(`[images] ${id}: ${e.message}`); return null; }).finally(() => inflight.delete(id));
+  const startedAt = removalsOf(entry.group); // read now, not when the queue reaches it
+  const job = limit(() => download(id, entry, startedAt)).catch((e) => { failed.set(id, Date.now()); if (failed.size > 2000) failed.clear(); console.warn(`[images] ${id}: ${e.message}`); return null; }).finally(() => inflight.delete(id));
   inflight.set(id, job);
   return job;
 }
@@ -171,6 +188,7 @@ export function pruneImages(maxAgeMs, now = Date.now()) {
 
 /** Publisher-level removal: forget and delete every picture that came from this publisher. */
 export function dropImagesOf(group) {
+  removals.set(group, removalsOf(group) + 1);
   const ids = new Set(Object.entries(owners).filter(([, g]) => g === group).map(([id]) => id));
   for (const [id, entry] of known) if (entry.group === group) { ids.add(id); known.delete(id); }
   let n = 0;

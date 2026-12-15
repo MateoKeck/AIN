@@ -4,7 +4,9 @@
 import { splitSentences } from './text.js';
 
 const MONTH = /(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?\s+$/i;
-const NUMBER = /(?:([$€£])\s?)?(?<![\d,])(\d[\d,]{0,17}(?:\.\d{1,6})?)(?:\s?(%|percent|million|billion|trillion|basis points|bn\b|[MB]\b))?(?![\w.]*\d)(?![a-z])/gi;
+// A match is a whole number: it cannot begin inside one (after a digit, a comma or a decimal
+// point) or stop part-way through one (before more digits, grouped or not).
+const NUMBER = /(?:([$€£])\s?)?(?<![\d,])(?<!\d\.)(\d[\d,]{0,17}(?:\.\d{1,12})?)(?![\d,.]*\d)(?:\s?(%|percent|million|billion|trillion|basis points|bn\b|[MB]\b))?(?![\w.]*\d)(?![a-z])/gi;
 const SHORT_UNIT = { m: 'million', b: 'billion', bn: 'billion' };
 // "Section 230", "Article 5", "Flight 370": a reference, not a quantity.
 const REFERENCE = /\b(?:section|article|rule|title|chapter|no\.?|number|page|flight|route|resolution|act|form|part|phase|step|level|grade|room|gate|channel|version)\s$/i;

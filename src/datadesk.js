@@ -212,6 +212,10 @@ const compass = (d) => ({ N: 'north', S: 'south', E: 'east', W: 'west', NE: 'nor
 // ---- the desk ----------------------------------------------------------------------------
 const state = { stories: [], updatedAt: 0, report: [], refreshing: null };
 const MIN_REFRESH_MS = 20 * 60 * 1000;
+// Yields are published every business day. Figures older than this are an outage, not today's data.
+const MAX_YIELD_AGE_MS = 10 * 24 * 3600 * 1000;
+// The first days of January, when this year's yield file may not exist yet.
+const ROLLOVER_DAYS = 10;
 
 export async function refreshData({ now = Date.now(), force = false, blocked = () => false, removed = () => false } = {}) {
   if (state.refreshing) return state.refreshing;
@@ -220,12 +224,18 @@ export async function refreshData({ now = Date.now(), force = false, blocked = (
     const year = new Date(now).getUTCFullYear();
     const want = {
       treasury: !blocked(DATA_SOURCES.treasury.group) && (async () => {
-        // In the first days of January this year's file can be missing or empty: last year's carries the chart.
+        const date = new Date(now);
+        const rollover = date.getUTCMonth() === 0 && date.getUTCDate() <= ROLLOVER_DAYS;
         let rows = [];
         let failure = null;
         try { rows = parseTreasuryCsv(await get(DATA_SOURCES.treasury.url(year))); } catch (e) { failure = e; }
+        // Only at the turn of the year can this year's file be legitimately missing. Any other
+        // time a failed download is a failure: last year's figures must not stand in for today's.
+        if (failure && !rollover) throw failure;
+        // Early in the year the file is short: last year's rows fill out the chart behind it.
         if (rows.length < 30) { try { rows = [...parseTreasuryCsv(await get(DATA_SOURCES.treasury.url(year - 1))), ...rows]; } catch (e) { failure ||= e; } }
         if (!rows.length) throw failure || new Error('no rows');
+        if (now - rows.at(-1).t > MAX_YIELD_AGE_MS) throw new Error('the latest yields are out of date');
         return rows;
       })(),
       ecb: !blocked(DATA_SOURCES.ecb.group) && get(DATA_SOURCES.ecb.url()).then(parseEcbXml),
@@ -235,9 +245,12 @@ export async function refreshData({ now = Date.now(), force = false, blocked = (
     const keys = Object.keys(want);
     const settled = await Promise.allSettled(keys.map((k) => want[k] || Promise.reject(new Error('removed by an editor'))));
     const got = {};
+    // A publisher blocked while its download was in the air stays out: check again now.
+    const groupOfKey = { treasury: DATA_SOURCES.treasury.group, ecb: DATA_SOURCES.ecb.group, quakesAll: DATA_SOURCES.usgs.group, quakesSig: DATA_SOURCES.usgs.group };
+    keys.forEach((k, i) => { if (settled[i].status === 'fulfilled' && blocked(groupOfKey[k])) settled[i] = { status: 'rejected', reason: new Error('removed by an editor') }; });
     state.report = keys.map((k, i) => { const r = settled[i]; if (r.status === 'fulfilled') got[k] = r.value; return { id: 'data-' + k, ok: r.status === 'fulfilled', ...(r.status === 'fulfilled' ? { kept: r.value.length } : { error: String(r.reason?.message || r.reason) }) }; });
     const stories = [marketsStory({ treasury: got.treasury, ecb: got.ecb }), quakesStory({ all: got.quakesAll, significant: got.quakesSig }, now)].filter(Boolean)
-      .filter((s) => !removed(s.id)); // a data story an editor took down stays down
+      .filter((s) => !removed(s.id) && !groupsOf(s).some((g) => blocked(g))); // a data story an editor took down, or a blocked publisher's, stays down
     // If everything failed, keep the last good set rather than dropping the data briefing,
     // but never a story an editor removed or one built on a publisher that is now blocked.
     state.stories = stories.length ? stories : state.stories.filter((s) => !removed(s.id) && !groupsOf(s).some((g) => blocked(g)));
