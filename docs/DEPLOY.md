@@ -16,7 +16,8 @@ create.
 3. Keep `DATA_DIR` on a disk that survives restarts, or every restart re-voices the day's audio
    (which costs money once a paid voice is connected).
 4. Set `ADMIN_TOKEN` if you want corrections, publisher removal, personal invite codes and the
-   cost report.
+   cost report. They are then available from the editor console at `/editor` and from
+   `npm run admin`.
 5. Keep `ACCESS_CODE` to yourself and give each person their own code with
    `npm run admin -- invite "Their name"`. Anyone who knows `ACCESS_CODE` can only be removed by
    changing it for everybody.

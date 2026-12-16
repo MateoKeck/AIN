@@ -105,6 +105,29 @@ const ADMIN = process.env.ADMIN_TOKEN || '';
 export const adminEnabled = () => ADMIN.length >= 12; // refuse weak tokens outright
 export const validAdmin = (token) => adminEnabled() && typeof token === 'string' && crypto.timingSafeEqual(digest(token), digest(ADMIN));
 
+// The editor console's browser session: proof that this browser was given the admin token, without
+// keeping the token itself anywhere a script could read it. HttpOnly, SameSite=Strict, sent only
+// to /api/admin, and short-lived. Changing ADMIN_TOKEN (or SESSION_SECRET) ends every one.
+const ADMIN_COOKIE = 'de_admin';
+const ADMIN_MAX_AGE_S = 8 * 3600;
+const ADMIN_SECRET = crypto.createHash('sha256').update(`aina-admin-session|${process.env.SESSION_SECRET || ''}|${ADMIN}`).digest();
+const signAdmin = (payload) => crypto.createHmac('sha256', ADMIN_SECRET).update(payload).digest('base64url');
+export function adminCookie(secure, now = Date.now()) {
+  const exp = String(now + ADMIN_MAX_AGE_S * 1000);
+  return `${ADMIN_COOKIE}=${exp}.${signAdmin(exp)}; Path=/api/admin; HttpOnly; SameSite=Strict; Max-Age=${ADMIN_MAX_AGE_S}${secure ? '; Secure' : ''}`;
+}
+export const clearAdminCookie = () => `${ADMIN_COOKIE}=; Path=/api/admin; HttpOnly; SameSite=Strict; Max-Age=0`;
+export function validAdminSession(cookieHeader = '', now = Date.now()) {
+  if (!adminEnabled()) return false;
+  const m = new RegExp(`(?:^|;\\s*)${ADMIN_COOKIE}=([^;]+)`).exec(cookieHeader);
+  if (!m) return false;
+  const [exp, mac, extra] = m[1].split('.');
+  if (!exp || !mac || extra !== undefined || !/^\d+$/.test(exp) || Number(exp) < now) return false;
+  const expected = Buffer.from(signAdmin(exp));
+  const got = Buffer.from(mac);
+  return expected.length === got.length && crypto.timingSafeEqual(expected, got);
+}
+
 // ---- anonymous device id (for counting active readers; not linked to what anyone reads) ----
 const DEVICE = 'de_uid';
 export function deviceId(cookieHeader = '') {

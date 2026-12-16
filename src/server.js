@@ -11,10 +11,10 @@ import { refresh, getState, takeDownStory, recluster } from './pipeline.js';
 import { parseProfile, editionFor, rundownFor, feedFor } from './editions.js';
 import { audioFor, ttsUsage, AUDIO_MIME, episodeFor } from './tts.js';
 import { llmEnabled } from './llm.js';
-import { authRequired, signIn, sessionCookie, clearCookie, sessionOf, allowAttempt, clearAttempts, adminEnabled, validAdmin, deviceId, deviceCookie } from './auth.js';
+import { authRequired, signIn, sessionCookie, clearCookie, sessionOf, allowAttempt, clearAttempts, adminEnabled, validAdmin, adminCookie, clearAdminCookie, validAdminSession, deviceId, deviceCookie } from './auth.js';
 import { dropPublisher } from './pipeline.js';
 import { invalidateEditions } from './editions.js';
-import { correctStory, restoreStory, removedStories, removePublisher, unblockPublisher, libraryStats, listStories } from './library.js';
+import { correctStory, restoreStory, removedStories, removePublisher, unblockPublisher, libraryStats, listStories, storyDetail, blockedPublishers } from './library.js';
 import { meter, report as costReport } from './meter.js';
 import { BRAND } from './brand.js';
 import { imageFor, dropImagesOf } from './images.js';
@@ -154,7 +154,8 @@ async function handleApi(req, url, res, session) {
   if (p === '/api/topics') return json(req, res, 200, ACTIVE_TOPICS);
   if (p === '/api/config') {
     // Everything the app shell needs to know about this deployment, in one small request.
-    return json(req, res, 200, { brand: BRAND, topics: ACTIVE_TOPICS, voice: { mode: ttsUsage().mode, label: ttsUsage().label }, writer: llmEnabled() ? 'ai' : 'extractive', signOut: authRequired(), reader: session.invite ? inviteName(session.invite) : null });
+    return json(req, res, 200, { brand: BRAND, topics: ACTIVE_TOPICS, voice: { mode: ttsUsage().mode, label: ttsUsage().label }, writer: llmEnabled() ? 'ai' : 'extractive', signOut: authRequired(), reader: session.invite ? inviteName(session.invite) : null,
+      editor: adminEnabled() && !session.invite }); // the owner's own sign-in is shown the way to the editor console
   }
   const image = /^\/api\/image\/([a-f0-9]{24})$/.exec(p);
   if (image) {
@@ -216,13 +217,72 @@ async function handleApi(req, url, res, session) {
   return json(req, res, 404, { error: 'not found' });
 }
 
+/**
+ * Did this request come from one of our own pages? Browsers say so themselves (Sec-Fetch-Site),
+ * and older ones send Origin on anything that is not a plain GET. A request that says neither is
+ * not from a page of ours.
+ */
+export function sameOrigin(req) {
+  const site = req.headers['sec-fetch-site'];
+  if (site) return site === 'same-origin';
+  const origin = req.headers.origin;
+  if (!origin || !req.headers.host) return false;
+  try { return new URL(origin).host === req.headers.host; } catch { return false; }
+}
+
+/** Every publisher an editor can act on: the licensed ones, and any that are blocked. */
+function publisherList() {
+  const blocked = new Set(blockedPublishers());
+  const held = new Map();
+  for (const s of listStories()) for (const g of s.groups || []) held.set(g, (held.get(g) || 0) + 1);
+  const rows = new Map();
+  for (const s of ACTIVE_SOURCES) {
+    const row = rows.get(s.group) || { group: s.group, name: s.name, kind: s.kind, feeds: 0 };
+    row.feeds++;
+    rows.set(s.group, row);
+  }
+  for (const d of Object.values(DATA_SOURCES)) if (!rows.has(d.group)) rows.set(d.group, { group: d.group, name: d.name, kind: 'data', feeds: 1 });
+  for (const g of blocked) if (!rows.has(g)) rows.set(g, { group: g, name: g, kind: 'unlisted', feeds: 0 });
+  return [...rows.values()].map((r) => ({ ...r, blocked: blocked.has(r.group), stories: held.get(r.group) || 0 }))
+    .sort((a, b) => (b.blocked - a.blocked) || a.name.localeCompare(b.name));
+}
+
+/**
+ * The editor console signs in here. The token is exchanged for a short-lived HttpOnly cookie,
+ * so it is typed once and never kept where a script could read it.
+ */
+async function adminSession(req, res) {
+  if (req.method === 'GET') return json(req, res, 200, { signedIn: validAdminSession(req.headers.cookie) });
+  if (!sameOrigin(req)) return json(req, res, 403, { error: 'cross-site request refused' });
+  if (req.method === 'DELETE') return json(req, res, 200, { ok: true }, { 'set-cookie': clearAdminCookie() });
+  if (req.method !== 'POST') return json(req, res, 405, { error: 'method not allowed' });
+  const ip = clientIp(req);
+  if (!allowAttempt(ip)) return json(req, res, 429, { error: 'Too many attempts. Try again in a few minutes.' });
+  let token = '';
+  try { token = String(JSON.parse(await readBody(req)).token || ''); } catch { return json(req, res, 400, { error: 'bad request' }); }
+  if (!validAdmin(token)) return json(req, res, 403, { error: 'That is not the admin token.' });
+  clearAttempts(ip);
+  return json(req, res, 200, { ok: true }, { 'set-cookie': adminCookie(req.headers['x-forwarded-proto'] === 'https') });
+}
+
 // Editorial and cost controls. Off unless ADMIN_TOKEN is set; never reachable with the reader access code alone.
+// Two ways in: the X-Admin-Token header (the admin script), or the editor console's own session
+// cookie, which is only honoured for requests made by our own pages.
 async function handleAdmin(req, url, res) {
   if (!adminEnabled()) return json(req, res, 404, { error: 'not found' });
-  if (!validAdmin(req.headers['x-admin-token'])) return json(req, res, 403, { error: 'admin token required' });
+  if (url.pathname === '/api/admin/session') return adminSession(req, res);
+  if (!validAdmin(req.headers['x-admin-token'])) {
+    if (!validAdminSession(req.headers.cookie)) return json(req, res, 403, { error: 'admin token required' });
+    if (req.method !== 'GET' && !sameOrigin(req)) return json(req, res, 403, { error: 'cross-site request refused' });
+  }
   const p = url.pathname;
   if (req.method === 'GET' && p === '/api/admin/costs') return json(req, res, 200, costReport({ window: Number(url.searchParams.get('days')) || 30 }));
   if (req.method === 'GET' && p === '/api/admin/library') return json(req, res, 200, { stats: libraryStats(), stories: listStories().slice(0, 200), removed: removedStories() });
+  if (req.method === 'GET' && p === '/api/admin/story') {
+    const story = storyDetail(url.searchParams.get('id') || '');
+    return story ? json(req, res, 200, story) : json(req, res, 404, { error: 'no such story' });
+  }
+  if (req.method === 'GET' && p === '/api/admin/publishers') return json(req, res, 200, { publishers: publisherList() });
   if (req.method === 'GET' && p === '/api/admin/invites') return json(req, res, 200, { invites: listInvites(), signInRequired: authRequired() });
   if (req.method !== 'POST') return json(req, res, 405, { error: 'method not allowed' });
   let body = {};
@@ -276,6 +336,7 @@ async function serveStatic(req, url, res) {
   try { p = decodeURIComponent(url.pathname); } catch { return send(req, res, 400, {}, 'Bad request'); }
   if (p === '/') p = '/index.html';
   if (p === '/login') p = '/login.html';
+  if (p === '/editor') p = '/editor.html';
   const file = path.join(ROOT, path.normalize(p));
   if (!file.startsWith(ROOT + path.sep)) return send(req, res, 403, {}, 'Forbidden');
   try {

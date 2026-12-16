@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#0f1115" media="(prefers-color-scheme: dark)">
+  <meta name="robots" content="noindex">
+  <title>AINA: Editor</title>
+  <link rel="icon" href="/icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body class="editor-page">
+  <header class="ed-bar">
+    <a class="ed-brand" href="/"><span class="brand-mark" aria-hidden="true"></span><strong data-brand="name">AINA</strong><span class="ed-role">Editor</span></a>
+    <span class="ed-bar-end">
+      <a class="text-btn" href="/">Back to the edition</a>
+      <button id="edSignOut" type="button" class="text-btn" hidden>Lock the console</button>
+    </span>
+  </header>
+
+  <main class="ed-main">
+    <section id="edGate" class="ed-gate" hidden>
+      <h1>Editor console</h1>
+      <p id="edGateText" class="muted"></p>
+      <form id="edTokenForm" class="login-form" hidden>
+        <label for="edToken">Admin token</label>
+        <input id="edToken" name="token" type="password" autocomplete="off" required>
+        <button type="submit" class="primary">Open the console</button>
+        <p id="edTokenError" class="login-error" role="alert" hidden></p>
+      </form>
+    </section>
+
+    <div id="edConsole" hidden>
+      <nav class="ed-tabs" role="tablist" aria-label="Editor sections">
+        <button type="button" role="tab" id="edTab-stories" data-tab="stories" aria-controls="edPanel">Stories</button>
+        <button type="button" role="tab" id="edTab-removed" data-tab="removed" aria-controls="edPanel">Removed</button>
+        <button type="button" role="tab" id="edTab-publishers" data-tab="publishers" aria-controls="edPanel">Publishers</button>
+        <button type="button" role="tab" id="edTab-invites" data-tab="invites" aria-controls="edPanel">Invites</button>
+        <button type="button" role="tab" id="edTab-costs" data-tab="costs" aria-controls="edPanel">Costs</button>
+      </nav>
+      <p id="edStatus" class="ed-status" role="status" hidden></p>
+      <div id="edPanel" class="ed-panel" role="tabpanel" tabindex="-1"></div>
+    </div>
+  </main>
+
+  <dialog id="edConfirm" class="sheet narrow" aria-labelledby="edConfirmTitle">
+    <form method="dialog">
+      <div class="sheet-head"><h2 id="edConfirmTitle"></h2></div>
+      <div class="sheet-body"><p id="edConfirmText"></p></div>
+      <menu>
+        <button type="submit" value="cancel" class="text-btn">Cancel</button>
+        <button type="submit" value="ok" id="edConfirmOk" class="primary"></button>
+      </menu>
+    </form>
+  </dialog>
+
+  <dialog id="edCorrect" class="sheet" aria-labelledby="edCorrectTitle">
+    <form id="edCorrectForm">
+      <div class="sheet-head"><h2 id="edCorrectTitle">Correct a story</h2></div>
+      <div class="sheet-body">
+        <div id="edCorrectNow" class="ed-now"></div>
+        <label class="field" for="edNote">What was wrong <small>Shown to readers under the story. Required.</small>
+          <textarea id="edNote" rows="2" maxlength="400" required></textarea>
+        </label>
+        <label class="field" for="edHeadline">New headline <small>Leave empty to keep the current one.</small>
+          <input id="edHeadline" type="text" maxlength="200">
+        </label>
+        <label class="field" for="edSummary">New summary <small>Leave empty to keep the current text. A new summary also replaces the article text and the spoken version.</small>
+          <textarea id="edSummary" rows="5" maxlength="2000"></textarea>
+        </label>
+        <p id="edCorrectError" class="login-error" role="alert" hidden></p>
+      </div>
+      <menu>
+        <button type="button" class="text-btn" data-close>Cancel</button>
+        <button type="submit" class="primary">Publish correction</button>
+      </menu>
+    </form>
+  </dialog>
+
+  <script src="/editor.js" type="module"></script>
+</body>
+</html>
