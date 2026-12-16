@@ -1,7 +1,8 @@
 // Personal invite codes: one code per reader, withdrawn one at a time.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import fs, { readFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import path from 'node:path';
 
 process.env.ACCESS_CODE = 'owner-only-code';      // must be set before the server modules load
@@ -108,6 +109,38 @@ test('codes are never written to disk, and invites survive a restart', async () 
   revokeInvite(invite.id);
   reloadInvitesFromDisk();
   assert.equal(inviteForCode(code), null, 'a revocation survives a restart too');
+});
+
+test('activity that could not be saved is tried again, and a failed invite or revocation is undone', (t) => {
+  const { code, invite } = createInvite('Unlucky disk');
+  const onDisk = () => JSON.parse(readFileSync(path.join(DATA_DIR, 'invites.json'), 'utf8')).invites.find((i) => i.id === invite.id);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const write = t.mock.method(fs, 'writeFileSync', () => { throw new Error('disk full'); });
+  syncBuiltinESMExports();
+  t.after(() => { write.mock.restore(); syncBuiltinESMExports(); });
+  const warn = t.mock.method(console, 'warn', () => {});
+
+  noteOpened(invite.id, Date.UTC(2026, 2, 1));
+  t.mock.timers.tick(2000);                 // the save fails
+  assert.equal(onDisk().lastOpenedAt, null);
+  assert.equal(write.mock.callCount(), 1);
+  t.mock.timers.tick(3999);
+  assert.equal(write.mock.callCount(), 1, 'the retry waits');
+  t.mock.timers.tick(1);
+  assert.equal(write.mock.callCount(), 2, 'and then happens without anyone touching the invites again');
+
+  // While the disk is failing, nothing is handed out or withdrawn that a restart would undo.
+  const before = listInvites().length;
+  assert.throws(() => createInvite('Never saved'), { code: 'STORAGE' });
+  assert.equal(listInvites().length, before);
+  assert.throws(() => revokeInvite(invite.id), { code: 'STORAGE' });
+  assert.equal(inviteForCode(code).id, invite.id, 'still active');
+
+  write.mock.restore();
+  syncBuiltinESMExports();
+  t.mock.timers.tick(5 * 60 * 1000);
+  assert.equal(onDisk().lastOpenedAt, Date.UTC(2026, 2, 1), 'saved once the disk is back');
+  assert.ok(warn.mock.callCount() >= 2);
 });
 
 test('a name is required, and the admin API says so', async () => {
