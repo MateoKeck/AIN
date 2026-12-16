@@ -122,3 +122,17 @@ test('the last visit is remembered per device, and a clock that went backwards d
   assert.equal(visits.open(t - 86400000), 0, 'no claim is made about a visit that has not happened yet');
   assert.equal(visits.open(t - 86400000 + 3600000), t - 86400000, 'and the count starts again from here');
 });
+
+test('Settings keeps twelve of each list, and only an interest that is kept cancels a mute', async () => {
+  globalThis.localStorage ||= { getItem: () => null, setItem: () => {} };
+  globalThis.window ||= new EventTarget();
+  const { typedSubjects } = await import('../public/store.js');
+  assert.deepEqual(typedSubjects(' Climate, chess ,, ', 'climate, Celebrity , chess,'), { interests: ['Climate', 'chess'], mutes: ['celebrity'] }, 'a subject in both lists is followed');
+  // Thirteen interests: the last, "climate", is not kept, so it does not cancel the mute either.
+  const twelve = Array.from({ length: 12 }, (_, i) => 'subject ' + (i + 1));
+  const out = typedSubjects([...twelve, 'climate'].join(', '), 'climate, Subject 3');
+  assert.deepEqual(out.interests, twelve);
+  assert.deepEqual(out.mutes, ['climate'], 'still muted; and one kept among the twelve still outranks its mute');
+  assert.equal(typedSubjects('', Array.from({ length: 20 }, (_, i) => 'm' + i).join(',')).mutes.length, 12);
+  assert.deepEqual(typedSubjects(undefined, null), { interests: [], mutes: [] });
+});
