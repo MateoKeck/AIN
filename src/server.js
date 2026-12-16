@@ -272,11 +272,13 @@ async function handleApi(req, url, res, session) {
  * and older ones send Origin on anything that is not a plain GET. A request that says neither is
  * not from a page of ours.
  */
-export function sameOrigin(req, trustProxy = TRUST_PROXY) {
+export function sameOrigin(req, trustProxy = TRUST_PROXY, fixed = PUBLIC_URL) {
   const site = req.headers['sec-fetch-site'];
   if (site) return site === 'same-origin';
   const origin = req.headers.origin;
   if (!origin || !req.headers.host) return false;
+  // With PUBLIC_URL set, that is the app's origin, whatever this request's own headers say.
+  if (fixed) { try { return new URL(origin).origin === new URL(fixed).origin; } catch { return false; } }
   // An origin is scheme, host and port: http://app.example is not the https app at app.example.
   // The scheme the browser used is this connection's, or, behind a proxy of ours that ends TLS,
   // the one it reports. That header is believed only with TRUST_PROXY, like X-Forwarded-For.

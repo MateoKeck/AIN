@@ -88,6 +88,10 @@ test('sameOrigin reads what the browser says about the request', () => {
   assert.equal(sameOrigin(r({ origin: 'http://app.example', host: 'app.example', 'x-forwarded-proto': 'https' }), true), false);
   assert.equal(sameOrigin(r({ origin: 'https://app.example', host: 'app.example', 'x-forwarded-proto': 'https' }), false), false, 'a header anyone can send is not believed');
   assert.equal(sameOrigin(tls({ origin: 'https://app.example:8443', host: 'app.example' })), false);
+  // With the public address configured, that is the origin, whatever the request's headers claim.
+  assert.equal(sameOrigin(r({ origin: 'https://news.example', host: 'internal:3000' }), false, 'https://news.example'), true);
+  assert.equal(sameOrigin(r({ origin: 'http://news.example', host: 'news.example', 'x-forwarded-proto': 'http' }), true, 'https://news.example'), false);
+  assert.equal(sameOrigin(r({ origin: 'https://evil.example', host: 'evil.example' }), true, 'https://news.example'), false);
   assert.equal(sameOrigin(r({ origin: 'null', host: 'app.example' })), false);
   assert.equal(sameOrigin(r({ origin: 'https://app.example' })), false);
   assert.equal(sameOrigin(r({})), false);
