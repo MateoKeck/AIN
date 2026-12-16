@@ -168,17 +168,20 @@ export function narrationFor(story, generate) {
  * editor's correction, before this call or while the model was writing), the answer is null:
  * the page stands without a briefing, and the next request writes one from the newer facts.
  */
-export function depthFor(story, c, generate, now = Date.now()) {
+export function depthFor(story, c, generate, { basis = '', now = Date.now() } = {}) {
   const r = Object.hasOwn(db.stories, story.id) ? db.stories[story.id] : null;
-  if (!r || !r.body) return generate().catch(() => null);
+  // No record: the story was removed while it was being written. A removed story gets no briefing.
+  if (!r || !r.body) return Promise.resolve(null);
   const material = JSON.stringify(factsOf(c));
   const textAt = r.body.generatedAt || 0;
   const version = r.version;
-  const current = () => r.version === version && (r.body?.generatedAt || 0) === textAt && r.material === material && !r.correction;
+  const current = () => db.stories[story.id] === r && r.version === version && (r.body?.generatedAt || 0) === textAt && r.material === material && !r.correction;
   if (version !== story.version || !current()) return Promise.resolve(null);
+  // `basis` stands for everything the briefing is written from (every report's text, not only the
+  // lead's, which is all the story's own facts track): a kept briefing is used only for the same basis.
   const d = r.depth;
-  if (d && d.version === version && d.textAt === textAt && (d.value || now - d.generatedAt < LIBRARY.retryFailedAfterMs)) { meter.cache('depth', true); return Promise.resolve(d.value); }
-  const key = 'd|' + story.id + '|' + version + '|' + textAt;
+  if (d && d.version === version && d.textAt === textAt && (d.basis || '') === basis && (d.value || now - d.generatedAt < LIBRARY.retryFailedAfterMs)) { meter.cache('depth', true); return Promise.resolve(d.value); }
+  const key = 'd|' + story.id + '|' + version + '|' + textAt + '|' + basis;
   if (inflight.has(key)) { meter.cache('depth', true); return inflight.get(key); }
   meter.cache('depth', false);
   const p = generate()
@@ -186,12 +189,18 @@ export function depthFor(story, c, generate, now = Date.now()) {
     .then((value) => {
       // The text it was written for is no longer the text: it is neither kept nor shown.
       if (!current()) return null;
-      r.depth = { value, version, textAt, generatedAt: Date.now() };
+      r.depth = { value, version, textAt, basis, generatedAt: Date.now() };
       touch();
       return value;
     }).finally(() => inflight.delete(key));
   inflight.set(key, p);
   return p;
+}
+
+/** Whether the library still holds this story at the revision given, with no correction on it. */
+export function atRevision(story) {
+  const r = Object.hasOwn(db.stories, story.id) ? db.stories[story.id] : null;
+  return !!r && r.version === story.version && !r.correction;
 }
 
 /** Remember which audio files belong to a story so they can be deleted with it. */

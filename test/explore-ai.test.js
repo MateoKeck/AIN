@@ -27,7 +27,7 @@ const { toArticle } = await import('../src/ingest.js');
 const { setArticles, getState } = await import('../src/pipeline.js');
 const { parseProfile, invalidateEditions } = await import('../src/editions.js');
 const { depthFor } = await import('../src/explore.js');
-const { resetLibrary, correctStory, depthFor: storedDepth } = await import('../src/library.js');
+const { resetLibrary, correctStory, depthFor: storedDepth, atRevision } = await import('../src/library.js');
 const { writeStory } = await import('../src/edition.js');
 const { report, resetMeter } = await import('../src/meter.js');
 const { sampleArticles } = await import('./fixtures/stories.js');
@@ -163,4 +163,44 @@ test('a briefing is tied to the revision and the facts it was written from: a re
   // And once the record has moved on, the kept one is not handed out for the older snapshot.
   assert.equal(await storedDepth(story, older, generate), null);
   assert.equal(asked, 1);
+});
+
+test('a briefing rests on every report it was written from: one revised by its publisher redoes it, though the story text stands', async () => {
+  briefingReply = () => JSON.stringify(good);
+  const c = ceasefire();
+  assert.ok((await depthFor(c.id, profile)).briefing);
+  assert.ok((await depthFor(c.id, profile)).briefing);
+  assert.equal(deeperCalls().length, 1, 'kept while nothing it was written from has changed');
+
+  // A report that is not the lead is revised in place. The story's own facts (its lead report) do not move.
+  const lead = c.articles[0];
+  const other = c.articles.find((a) => a !== lead);
+  const was = other.summary;
+  const version = (await depthFor(c.id, profile)).version;
+  other.summary = was + ' Monitors will be deployed along the border.';
+  try {
+    const d = await depthFor(c.id, profile);
+    assert.equal(d.version, version, 'the story itself is the same revision');
+    assert.ok(d.briefing);
+    assert.equal(deeperCalls().length, 2, 'the briefing is written again from the revised report');
+    assert.match(deeperCalls()[1].prompt, /Monitors will be deployed along the border\./);
+    await depthFor(c.id, profile);
+    assert.equal(deeperCalls().length, 2, 'and then kept again');
+  } finally { other.summary = was; }
+});
+
+test('a story the library no longer holds gets no briefing, and none is asked for', async () => {
+  const c = ceasefire();
+  const story = await writeStory(c);
+  assert.equal(atRevision(story), true);
+  assert.equal(atRevision({ ...story, version: story.version + 1 }), false);
+  assert.ok(correctStory(c.id, { summary: 'Corrected.', note: 'Fixed.' }));
+  assert.equal(atRevision(story), false, 'a correction since then means what was written before it is not shown');
+
+  resetLibrary(); // removed while a reader's request was in hand
+  let asked = 0;
+  const generate = async () => { asked++; return { background: ['x'], known: [], unknown: [], next: '', generatedBy: 'claude' }; };
+  assert.deepEqual(await Promise.all([storedDepth(story, c, generate), storedDepth(story, c, generate), storedDepth(story, c, generate)]), [null, null, null]);
+  assert.equal(asked, 0, 'not once per reader: not at all');
+  assert.equal(atRevision(story), false);
 });
