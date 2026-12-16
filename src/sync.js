@@ -91,6 +91,14 @@ const carryOn = () => {
   seen(db.floor);
   for (const at of Object.values(db.withdrawn)) seen(at);
   for (const doc of Object.values(db.readers)) for (const e of Object.values(doc.saved || {})) seen(e.asOf);
+  // The clock believes a stored stamp only as far as this server can have given it out. One
+  // still ahead of the clock after that is damage, and is read the careful way: a copy's text
+  // cannot be shown to be newer than anything (it counts as oldest, as one with no stamp does),
+  // and a removal covers every text there is so far, but not the ones still to be written.
+  const most = latest();
+  if (db.floor > most) db.floor = most;
+  for (const [id, at] of Object.entries(db.withdrawn)) if (at > most) db.withdrawn[id] = most;
+  for (const doc of Object.values(db.readers)) for (const e of Object.values(doc.saved || {})) if (e.asOf > most) e.asOf = 0;
 };
 db = loadFrom(FILE);
 carryOn();
