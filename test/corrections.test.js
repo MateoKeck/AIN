@@ -138,8 +138,19 @@ test('the record cannot grow without limit', () => {
   assert.equal(entries.length, LIBRARY.correctionsKept);
   assert.ok(entries.some((e) => e.note === 'Fix ' + (LIBRARY.correctionsKept + 24)), 'the newest are the ones kept');
   assert.ok(!entries.some((e) => e.note === 'Fix 0'));
-  // All of those were made within a few readings of the clock, many in the same millisecond:
-  // only the last is the one the story carries.
-  assert.deepEqual(entries.filter((e) => e.inForce).map((e) => e.note), ['Fix ' + (LIBRARY.correctionsKept + 24)]);
-  assert.ok(new Set(entries.map((e) => e.at)).size < entries.length, 'several did share a time');
+  assert.deepEqual(entries.filter((e) => e.inForce).map((e) => e.note), ['Fix ' + (LIBRARY.correctionsKept + 24)], 'only the last is the one the story carries');
+});
+
+test('corrections made in the same millisecond: only the last one is in force', (t) => {
+  const id = held(/Ceasefire agreed/).id;
+  const at = Date.now();
+  t.mock.method(Date, 'now', () => at); // the clock stands still for all three
+  for (const n of ['one', 'two', 'three']) correctStory(id, { summary: 'Corrected ' + n, note: 'Fix ' + n });
+  t.mock.restoreAll();
+  const entries = correctionsLog().filter((e) => e.kind === 'correction');
+  assert.deepEqual(entries.map((e) => e.at), [at, at, at], 'all three share a time');
+  assert.deepEqual(entries.filter((e) => e.inForce).map((e) => e.note), ['Fix three']);
+  // Lifted, none is.
+  correctStory(id, { clear: true });
+  assert.deepEqual(correctionsLog().filter((e) => e.inForce), []);
 });
