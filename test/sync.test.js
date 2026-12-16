@@ -10,7 +10,7 @@ const { SOURCES } = await import('../src/sources.js');
 const { toArticle } = await import('../src/ingest.js');
 const { setArticles, getState } = await import('../src/pipeline.js');
 const { start, server } = await import('../src/server.js');
-const { createInvite, resetInvites, revokeInvite, markInvitesUnread } = await import('../src/invites.js');
+const { createInvite, resetInvites, revokeInvite, markInvitesUnread, reloadInvitesFromDisk, invitesLoaded } = await import('../src/invites.js');
 const { resetAttempts, readerTag, serverSecret } = await import('../src/auth.js');
 const crypto = await import('node:crypto');
 const { SYNC, syncMerge, syncRead, syncStats, resetSync, flushSync, reloadSyncFromDisk, pruneSync, syncStop, syncForget, forgetInactive, withdrawSaved, setSyncWriter, syncSavePending, syncFile } = await import('../src/sync.js');
@@ -382,6 +382,58 @@ test('copies are never deleted on the strength of an invite list that could not 
   resetInvites(); // read properly again, and now truly empty: both copies belong to invites that no longer exist
   assert.equal(forgetInactive(), 2);
   assert.equal(syncStats().readers, 0);
+});
+
+test('an invite file that is not an invite list is never taken for an empty one', async () => {
+  const file = join(DATA_DIR, 'invites.json');
+  const kept = () => readdirSync(DATA_DIR).filter((f) => f.startsWith('invites.json.bad-'));
+  await call(dana, 'POST', { enable: true, since: now, prefs: prefs(), prefsAt: now, saved: [story('caab1', now - 1000)], gone: {} });
+  const warn = console.warn;
+  console.warn = () => {};
+  try {
+    for (const junk of ['{"invites":"damaged"}', '[]', '{}', 'null', '{"invites":[{"id":"0123456789"}]}', '{"invites":[null]}', '{ not json']) {
+      writeFileSync(file, junk);
+      reloadInvitesFromDisk();
+      assert.equal(invitesLoaded(), false, junk);
+      assert.equal(forgetInactive(), 0, `${junk}: nobody's copy is deleted on the strength of it`);
+      assert.equal(syncStats().readers, 1);
+      assert.ok(kept().some((f) => readFileSync(join(DATA_DIR, f), 'utf8') === junk), 'the file as found is kept beside it');
+    }
+    // Finding the same damaged file again does not pile up copies.
+    const n = kept().length;
+    reloadInvitesFromDisk();
+    assert.equal(kept().length, n);
+    // A real, empty list is different: there are no invites, so the copy belongs to nobody.
+    writeFileSync(file, '{"invites":[]}');
+    reloadInvitesFromDisk();
+    assert.equal(invitesLoaded(), true);
+    assert.equal(forgetInactive(), 1);
+    assert.equal(syncStats().readers, 0);
+  } finally { console.warn = warn; for (const f of kept()) rmSync(join(DATA_DIR, f)); rmSync(file, { force: true }); resetInvites(); }
+});
+
+test('stories a device has but does not upload: every one not carried is named, and an editor’s removal still reaches them', () => {
+  resetSync();
+  const key = 'owner';
+  // Far more than one request is merged: 250 stories, newest last.
+  const many = Array.from({ length: SYNC.maxSaved * 2 + 50 }, (_, i) => story('cq' + String(i).padStart(4, '0'), now - 500000 + i));
+  const newestFirst = [...many].reverse();
+  const out = syncMerge(key, { enable: true, since: now, prefs: prefs(), prefsAt: now, saved: newestFirst, gone: {} }, now);
+  assert.equal(out.saved.length, SYNC.maxSaved);
+  const carried = new Set(out.saved.map((e) => e.id));
+  assert.deepEqual([...out.over].sort(), many.map((e) => e.id).filter((id) => !carried.has(id)).sort(), 'all 150 that are not carried are named, the 50 that were never merged included');
+  assert.equal(new Set(out.over).size, out.over.length);
+  // An editor removes one from the unmerged tail and one the device only names.
+  withdrawSaved([many[3].id, 'cheld1'], now);
+  const next = syncMerge(key, { since: now, prefs: prefs(), prefsAt: now, saved: newestFirst, held: ['cheld1', 'cheld2', 'not an id', 7], gone: {} }, now + 1);
+  assert.ok(next.gone[many[3].id] && next.gone.cheld1, 'both come back as removed');
+  assert.ok(!next.over.includes(many[3].id), 'removed, so not "kept on the device"');
+  assert.equal('cheld2' in next.gone, false, 'a story that was not removed is left alone');
+  assert.equal(next.saved.length, SYNC.maxSaved, 'naming a story does not put it in the copy');
+  // The list of names is bounded like everything else.
+  const lots = Array.from({ length: SYNC.maxHeld + 5 }, (_, i) => 'cz' + String(i).padStart(5, '0'));
+  withdrawSaved([lots.at(-1)], now);
+  assert.equal(lots.at(-1) in syncMerge(key, { since: now, prefs: prefs(), prefsAt: now, saved: [], held: lots, gone: {} }, now + 2).gone, false);
 });
 
 test('there is room for a fixed number of readers, and the answer says so', () => {

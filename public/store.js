@@ -120,9 +120,12 @@ export const seen = {
 };
 
 // ---- Saved stories (kept across formats and days) ----------------------------
-// The most stories one device keeps: the same number the server keeps for a reader who syncs
-// (SYNC.maxSaved in src/sync.js), so a list never has to be cut down behind the reader's back.
+// How many stories a device takes before saving another is refused: the same number the server
+// carries for a reader who syncs (SYNC.maxSaved in src/sync.js). Joining devices that hold more
+// between them can leave a device above it; nothing is then deleted to get back under, the
+// extras stay on that device only, and saving is refused until the reader has removed some.
 export const SAVED_MAX = 100;
+const CITED_MAX = 12; // sources kept with a saved story; the server keeps as many
 export const saved = {
   all() { return get('de:saved', {}); },
   has(id) { return !!this.all()[id]; },
@@ -136,17 +139,23 @@ export const saved = {
       syncState.set({ gone: Object.fromEntries(Object.entries(gone).filter(([, at]) => at >= cutoff)) });
     }
     else if (Object.keys(all).length >= SAVED_MAX) { emit('de:saved-full', { max: SAVED_MAX }); return false; } // full: said out loud, nothing dropped to make room
-    else all[story.id] = { id: story.id, headline: story.headline, summary: story.summary, topics: story.topics, status: story.status, leadSource: story.leadSource, independentSources: story.independentSources, citations: story.citations.map((c) => ({ source: c.source, url: c.url })), savedAt: Date.now() };
+    else all[story.id] = { id: story.id, headline: story.headline, summary: story.summary, topics: story.topics, status: story.status, leadSource: story.leadSource, independentSources: story.independentSources, citations: story.citations.slice(0, CITED_MAX).map((c) => ({ source: c.source, url: c.url })), savedAt: Date.now() };
     put('de:saved', all);
     emit('de:saved', { id: story.id, saved: !!all[story.id] });
     return !!all[story.id];
   },
-  /** The saved list as agreed with the reader's other devices. Says which stories changed, so their buttons repaint. */
-  replace(list, keep = []) {
+  /**
+   * The saved list as agreed with the reader's other devices: `list` is what the server carries,
+   * `gone` what was removed (by the reader on another device, or by an editor) and when. Says
+   * how many stories changed, so their buttons repaint.
+   *
+   * A story on this device leaves it for one reason only: it was removed. One the server does
+   * not carry (no room for it, not sent, or not accepted) stays here as it is.
+   */
+  replace(list, gone = {}) {
     const before = this.all();
     const all = Object.fromEntries(list.map((s) => [s.id, s]));
-    // Stories the server had no room for stay on this device as they are.
-    for (const id of keep) if (before[id] && !all[id]) all[id] = before[id];
+    for (const [id, s] of Object.entries(before)) if (!all[id] && !(gone[id] >= s.savedAt)) all[id] = s;
     const changed = [...new Set([...Object.keys(before), ...Object.keys(all)])].filter((id) => !before[id] !== !all[id]);
     if (!changed.length && Object.keys(all).every((id) => before[id].savedAt === all[id].savedAt)) return 0;
     put('de:saved', all);
