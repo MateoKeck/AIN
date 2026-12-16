@@ -2,7 +2,7 @@
 // (src/invites.js) that can be withdrawn on its own.
 // With no ACCESS_CODE set, the server only listens on this computer (localhost).
 import crypto from 'node:crypto';
-import { readFileSync, writeSync, mkdirSync, openSync, closeSync, fchmodSync, ftruncateSync } from 'node:fs';
+import { readFileSync, writeSync, mkdirSync, openSync, closeSync, fchmodSync, linkSync, renameSync, unlinkSync } from 'node:fs';
 import path from 'node:path';
 import { DATA_DIR } from './paths.js';
 import { inviteForCode, inviteActive, INVITE_ID } from './invites.js';
@@ -34,22 +34,28 @@ export function serverSecret(dir = DATA_DIR, fromEnv = process.env.SESSION_SECRE
       return /^[a-f0-9]{64}$/.test(s) ? s : null;
     } catch { return null; } finally { if (fd !== undefined) closeSync(fd); }
   };
-  const write = (flags) => {
-    const fd = openSync(file, flags, 0o600);
-    try { ownerOnly(fd); ftruncateSync(fd, 0); writeSync(fd, made + '\n', 0); } finally { closeSync(fd); }
-    return made;
-  };
   const made = crypto.randomBytes(32).toString('hex');
+  // The file appears with its whole content in one step, never empty and then filled: a second
+  // server starting at the same moment either sees no file or sees the finished one.
+  const publish = () => {
+    const tmp = `${file}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
+    const fd = openSync(tmp, 'wx', 0o600);
+    try {
+      try { ownerOnly(fd); writeSync(fd, made + '\n'); } finally { closeSync(fd); }
+      try { linkSync(tmp, file); return made; } // refuses to take the place of a file that is already there
+      catch (e) {
+        // Someone else got there first: theirs is the secret, so every process signs with the same one.
+        if (e.code === 'EEXIST') { const theirs = kept(); if (theirs) return theirs; }
+        else if (!['EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS', 'EMLINK'].includes(e.code)) throw e;
+        // A damaged file, or a filesystem without hard links: put the whole new file in its place.
+        renameSync(tmp, file);
+        return kept() || made;
+      }
+    } finally { try { unlinkSync(tmp); } catch { /* already moved into place */ } }
+  };
   try {
     mkdirSync(dir, { recursive: true });
-    const have = kept();
-    if (have) return have;
-    try { return write('wx'); }
-    catch (e) {
-      if (e.code !== 'EEXIST') throw e;
-      // Another process starting at the same moment wrote it first: use theirs. A damaged file is replaced.
-      return kept() || write('r+');
-    }
+    return kept() || publish();
   } catch (e) {
     console.warn(`[auth] could not keep the signing secret in ${dir} (${e.code || e.message}). Sign-ins and podcast feed addresses will end when the server restarts. Set SESSION_SECRET to a long random value, or make the data folder writable.`);
     return made;
