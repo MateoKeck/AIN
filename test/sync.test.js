@@ -332,6 +332,40 @@ test('a story an editor restores is served with a newer stamp than its removal, 
   assert.deepEqual((await call(omar, 'POST', { enable: true, since: now, prefs: prefs(), prefsAt: now, saved: [copy(before)], gone: {} })).body.withdrawn, [live.id], 'the old text still is not');
 });
 
+test('a correction, and a correction lifted, are each a newer text: an older copy saved later does not replace them', async () => {
+  const { correctStory } = await import('../src/library.js');
+  const { invalidateEditions } = await import('../src/editions.js');
+  const served = async (id) => { invalidateEditions(); return (await (await fetch(`${base}/api/story?id=${id}`, { headers: { cookie: dana } })).json()); };
+  const live = getState().assessed.find((c) => c.status !== 'excluded' && c.status !== 'developing') || getState().assessed.find((c) => c.status !== 'excluded');
+  const first = await served(live.id);
+  // No waiting between the steps: each text gets a later stamp even within one tick of the clock.
+  assert.ok(correctStory(live.id, { headline: 'Corrected headline', note: 'A figure was wrong.' }));
+  const fixed = await served(live.id);
+  assert.equal(fixed.headline, 'Corrected headline');
+  assert.equal(fixed.updatedAt, first.updatedAt, 'the newsroom text was not written again');
+  assert.ok(fixed.asOf > first.asOf, 'the corrected text is a later text');
+  assert.ok(correctStory(live.id, { headline: 'Corrected headline, again', note: 'And a name.' }));
+  const again = await served(live.id);
+  assert.ok(again.asOf > fixed.asOf, 'a second correction too');
+  assert.ok(correctStory(live.id, { clear: true }));
+  const lifted = await served(live.id);
+  assert.equal(lifted.headline, first.headline);
+  assert.ok(lifted.asOf > again.asOf, 'and the newsroom text shown again');
+
+  // One device saved the corrected text; another, still showing the first text, saves that later.
+  const copy = (s, savedAt) => story(live.id, savedAt, { asOf: s.asOf, headline: s.headline });
+  const t = Date.now();
+  resetSync();
+  await call(dana, 'POST', { enable: true, since: now, prefs: prefs(), prefsAt: now, saved: [copy(fixed, t - 5000)], gone: {} });
+  const out = (await call(dana, 'POST', { since: now, prefs: prefs(), prefsAt: now, saved: [copy(first, t - 100)], gone: {} })).body;
+  assert.deepEqual(out.saved.map((e) => [e.headline, e.asOf, e.savedAt]), [['Corrected headline', fixed.asOf, t - 100]], 'the correction stays');
+  // The same once the correction is lifted: the corrected text is now the older one.
+  const then = (await call(dana, 'POST', { since: now, prefs: prefs(), prefsAt: now, saved: [copy(lifted, t - 4000)], gone: {} })).body;
+  assert.deepEqual(then.saved.map((e) => [e.headline, e.asOf]), [[first.headline, lifted.asOf]]);
+  const late = (await call(dana, 'POST', { since: now, prefs: prefs(), prefsAt: now, saved: [copy(again, t - 10)], gone: {} })).body;
+  assert.deepEqual(late.saved.map((e) => [e.headline, e.asOf, e.savedAt]), [[first.headline, lifted.asOf, t - 10]]);
+});
+
 test('beyond the number of removals kept one by one, a story saved that long ago is left on the device rather than taken', () => {
   resetSync();
   const t = now - 90 * 86400000;

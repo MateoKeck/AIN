@@ -163,7 +163,9 @@ export const saved = {
     const down = new Set(withdrawn);
     for (const [id, s] of Object.entries(before)) if (!all[id] && !down.has(id) && !(gone[id] >= s.savedAt)) all[id] = s;
     const changed = [...new Set([...Object.keys(before), ...Object.keys(all)])].filter((id) => !before[id] !== !all[id]);
-    if (!changed.length && Object.keys(all).every((id) => before[id].savedAt === all[id].savedAt)) return 0;
+    // Nothing to store only if every copy is the same save of the same text: another device may
+    // have sent a newer text of a story this one holds (`asOf`), under the same save time.
+    if (!changed.length && Object.keys(all).every((id) => before[id].savedAt === all[id].savedAt && (before[id].asOf || 0) === (all[id].asOf || 0))) return 0;
     put('de:saved', all);
     for (const id of changed) emit('de:saved', { id, saved: !!all[id], synced: true });
     return changed.length;
