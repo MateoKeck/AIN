@@ -39,13 +39,31 @@ let db = shape();
 // read or understood is not: nothing may be concluded from invites that merely failed to load
 // (see forgetInactive in sync.js, which deletes the copies of invites that are no longer active).
 let loaded = true;
+// The list in memory was recovered from a file that could not be read or understood, so it may
+// be missing people. That is written into the file with every save, so it is still known after
+// a restart, when the file itself looks fine. It ends when someone who has looked at the list
+// says it is complete (confirmInvites).
+let unconfirmed = false;
 function loadFrom(file) {
   let text;
   try { text = readFileSync(file, 'utf8'); }
-  catch (e) { loaded = e.code === 'ENOENT'; if (!loaded) console.warn(`[invites] could not read ${file}: ${e.message}`); db = shape(); return; }
-  try { db = understood(JSON.parse(text)); loaded = true; return; }
-  catch (e) { console.warn(`[invites] ${file} is not an invite list (${e.message}); nothing is concluded from it`); }
+  catch (e) {
+    db = shape();
+    loaded = e.code === 'ENOENT';
+    unconfirmed = !loaded;
+    if (!loaded) console.warn(`[invites] could not read ${file}: ${e.message}. Nobody's sync copy is deleted on the strength of it.`);
+    return;
+  }
+  try {
+    const saved = JSON.parse(text);
+    db = understood(saved);
+    unconfirmed = saved.unconfirmed === true;
+    loaded = !unconfirmed;
+    if (unconfirmed) console.warn(`[invites] ${file} was recovered from a damaged file and has not been confirmed. Check it (npm run admin -- invites), then run: npm run admin -- invites-confirm`);
+    return;
+  } catch (e) { console.warn(`[invites] ${file} is not an invite list (${e.message}); nothing is concluded from it. Check what was recovered (npm run admin -- invites), then run: npm run admin -- invites-confirm`); }
   loaded = false;
+  unconfirmed = true;
   // What can be made out is still used, so the people in it can sign in. The file as it was
   // found is kept beside it: the next save writes the list as understood, not as found.
   try { db = shape(JSON.parse(text)); } catch { db = shape(); }
@@ -54,6 +72,8 @@ function loadFrom(file) {
 }
 loadFrom(FILE);
 export const invitesLoaded = () => loaded;
+/** True while the list is one recovered from a damaged file that nobody has confirmed yet. */
+export const invitesUnconfirmed = () => unconfirmed;
 let byHash = new Map();
 let byId = new Map();
 function index() {
@@ -76,7 +96,7 @@ export function flushInvites() {
   timer = null;
   try {
     mkdirSync(DATA_DIR, { recursive: true });
-    writeFileSync(FILE + '.tmp', JSON.stringify(db), { mode: 0o600 });
+    writeFileSync(FILE + '.tmp', JSON.stringify(unconfirmed ? { ...db, unconfirmed: true } : db), { mode: 0o600 });
     renameSync(FILE + '.tmp', FILE);
     dirty = false;
     failures = 0;
@@ -165,13 +185,27 @@ export function noteOpened(id, now = Date.now()) {
   touch();
 }
 
+/**
+ * Someone has looked at a recovered list and says it is complete: from now on it is the list.
+ * Returns whether there was anything to confirm. Throws (code STORAGE) if that could not be
+ * saved; it then stays unconfirmed.
+ */
+export function confirmInvites() {
+  if (!unconfirmed) return false;
+  const was = loaded;
+  unconfirmed = false;
+  loaded = true;
+  if (!flushInvites()) { unconfirmed = true; loaded = was; throw Object.assign(new Error('the change could not be saved'), { code: 'STORAGE' }); }
+  return true;
+}
+
 /** Newest first; active before revoked. */
 export function listInvites() {
   return db.invites.map(present).sort((a, b) => (!!a.revokedAt - !!b.revokedAt) || b.createdAt - a.createdAt);
 }
 
 /** Test helpers. */
-export function resetInvites() { clearTimeout(timer); timer = null; dirty = false; failures = 0; db = shape(); loaded = true; index(); }
+export function resetInvites() { clearTimeout(timer); timer = null; dirty = false; failures = 0; db = shape(); loaded = true; unconfirmed = false; index(); }
 /** What a restart would find: the file as it is, without saving first. */
 export function reloadInvitesFromDisk() { loadFrom(FILE); index(); }
 /** Test helper: as if the invite file had been unreadable at startup. */

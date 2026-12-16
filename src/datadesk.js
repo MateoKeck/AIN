@@ -217,7 +217,7 @@ const MAX_YIELD_AGE_MS = 10 * 24 * 3600 * 1000;
 // The first days of January, when this year's yield file may not exist yet.
 const ROLLOVER_DAYS = 10;
 
-export async function refreshData({ now = Date.now(), force = false, blocked = () => false, removed = () => false } = {}) {
+export async function refreshData({ now = Date.now(), force = false, blocked = () => false, removed = () => false, live = () => {} } = {}) {
   if (state.refreshing) return state.refreshing;
   if (!force && now - state.updatedAt < MIN_REFRESH_MS) return state.stories;
   state.refreshing = (async () => {
@@ -255,6 +255,7 @@ export async function refreshData({ now = Date.now(), force = false, blocked = (
     // but never a story an editor removed or one built on a publisher that is now blocked.
     state.stories = stories.length ? stories : state.stories.filter((s) => !removed(s.id) && !groupsOf(s).some((g) => blocked(g)));
     state.updatedAt = now;
+    live(state.stories.map((s) => s.id)); // published now: an editor's removal that has lapsed no longer applies to new saves
     return state.stories;
   })().finally(() => { state.refreshing = null; });
   return state.refreshing;

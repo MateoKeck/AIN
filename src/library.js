@@ -220,6 +220,12 @@ export function countImpressions(ids) {
 const withdrawnListeners = [];
 export function onWithdrawn(fn) { withdrawnListeners.push(fn); }
 function withdrawn(ids) { if (ids.length) for (const fn of withdrawnListeners) { try { fn(ids); } catch (e) { console.warn('[library] withdrawal listener failed:', e.message); } } }
+// The other half: the stories the newsroom is publishing right now. A story that was withdrawn
+// and is published again (an editor restored it, a daily data story's removal lapsed, it was
+// rewritten without a removed publisher) may be saved again; the copies saved before stay gone.
+const liveListeners = [];
+export function onLive(fn) { liveListeners.push(fn); }
+export function announceLive(ids) { if (ids.length) for (const fn of liveListeners) { try { fn(ids); } catch (e) { console.warn('[library] live listener failed:', e.message); } } }
 function drop(id) {
   const r = db.stories[id];
   if (!r) return 0;
