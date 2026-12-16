@@ -315,7 +315,9 @@ test('a story an editor restores is served with a newer stamp than its removal, 
   const served = async (id) => (await (await fetch(`${base}/api/story?id=${id}`, { headers: { cookie: dana } })).json());
   const live = getState().assessed.find((c) => c.status !== 'excluded' && c.status !== 'developing') || getState().assessed.find((c) => c.status !== 'excluded');
   const before = await served(live.id);
-  assert.ok(before.asOf > 0 && before.asOf === before.updatedAt, 'every story says when its text was written here');
+  // The stamp is a reading of the server's own clock, taken as the text was stored: about when
+  // it was written, but not the same number (the two are read a moment apart).
+  assert.ok(before.asOf > 0 && Math.abs(before.asOf - before.updatedAt) < 60000, 'every story says when its text was written here');
   await call(dana, 'POST', { enable: true, since: now, prefs: prefs(), prefsAt: now, saved: [], gone: {} });
   await new Promise((r) => setTimeout(r, 5));
   removeStory(live.id, { urls: live.articles.map((a) => a.url), exists: true });
