@@ -29,7 +29,7 @@ globalThis.fetch = async (url, opts = {}) => {
 const { SOURCES } = await import('../src/sources.js');
 const { toArticle } = await import('../src/ingest.js');
 const { setArticles, getState } = await import('../src/pipeline.js');
-const { start, server, publicOrigin, publicUrlWarning, cleanPublicUrl } = await import('../src/server.js');
+const { start, server, publicOrigin, publicUrlWarning, cleanPublicUrl, sameOrigin } = await import('../src/server.js');
 const { feedToken, feedOwner, resetAttempts } = await import('../src/auth.js');
 const { createInvite, revokeInvite, listInvites } = await import('../src/invites.js');
 const { dayOf, feedQuery, resetPodcast, plain } = await import('../src/podcast.js');
@@ -247,7 +247,10 @@ test('a PUBLIC_URL that cannot be used is reported, not silently dropped', () =>
   assert.equal(cleanPublicUrl('https://news.example.com'), 'https://news.example.com');
   assert.equal(cleanPublicUrl('https://news.example.com/'), 'https://news.example.com', 'a trailing slash is fine');
   assert.equal(cleanPublicUrl(' http://10.0.0.5:3000 '), 'http://10.0.0.5:3000');
-  for (const bad of ['https://news.example.com/app', 'https://news.example.com?x=1', 'news.example.com', 'ftp://news.example.com', 'https://a b.example']) {
+  assert.equal(cleanPublicUrl('https://News.Example.com:443//'), 'https://news.example.com', 'kept in the form a browser sends as Origin');
+  assert.equal(cleanPublicUrl('http://[::1]:8080'), 'http://[::1]:8080');
+  for (const bad of ['https://news.example.com/app', 'https://news.example.com?x=1', 'https://news.example.com#top', 'news.example.com', 'ftp://news.example.com', 'https://a b.example',
+    'https://news.example.com:99999', 'https://news.example.com:port', 'https://user:pw@news.example.com', 'https://user@news.example.com', 'https://', 'https://exa mple', 'https://[::1', 'https://news.example.com\\x']) {
     assert.equal(cleanPublicUrl(bad), '', bad);
     assert.match(publicUrlWarning(bad), /PUBLIC_URL is set but not used/, bad);
   }
@@ -268,5 +271,9 @@ test('the day is the reader’s own, and the site address is never taken from a 
   assert.match(publicOrigin(r('evil.example/"><x'), ''), /^http:\/\/localhost:\d+$/);
   assert.match(publicOrigin(r(''), ''), /^http:\/\/localhost:\d+$/);
   assert.equal(publicOrigin(r('whatever'), 'https://aina.example'), 'https://aina.example', 'PUBLIC_URL settles it');
+  // Whatever PUBLIC_URL is accepted as, the same-site check can use it: a browser's Origin matches it exactly.
+  const post = (origin) => ({ headers: { host: 'internal:3000', origin } });
+  assert.equal(sameOrigin(post('https://news.example.com'), false, cleanPublicUrl('https://News.Example.com:443/')), true);
+  assert.equal(sameOrigin(post('https://other.example.com'), false, cleanPublicUrl('https://News.Example.com:443/')), false);
   assert.ok(getState().updatedAt > 0);
 });

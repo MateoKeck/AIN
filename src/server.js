@@ -157,11 +157,23 @@ async function login(req, res) {
 // Where this app is reached from outside, for the absolute addresses a podcast feed needs.
 // PUBLIC_URL settles it; otherwise it is read from the request, and a Host header that is not a
 // plain host name is not repeated back.
-export const cleanPublicUrl = (value) => { const v = String(value || '').trim().replace(/\/+$/, ''); return /^https?:\/\/[^\s/?#]+$/i.test(v) ? v : ''; };
+/**
+ * PUBLIC_URL as an origin the rest of the server can rely on, or '' when it is not one. Parsed
+ * the way a browser would, so a port out of range or a broken host is refused here rather than
+ * failing later; only http(s), no sign-in part, path, query or fragment. A trailing slash is fine.
+ */
+export function cleanPublicUrl(value) {
+  const v = String(value || '').trim();
+  if (!/^https?:\/\/[^\s/?#@\\]+\/*$/i.test(v)) return '';
+  let u;
+  try { u = new URL(v); } catch { return ''; }
+  if (!/^https?:$/.test(u.protocol) || !u.hostname || u.username || u.password || !/^\/*$/.test(u.pathname) || u.search || u.hash) return '';
+  return u.origin; // lower-case host, default port dropped: the form a browser's Origin header takes
+}
 const PUBLIC_URL = cleanPublicUrl(process.env.PUBLIC_URL);
 /** What to tell the operator at startup when PUBLIC_URL was set but cannot be used. */
 export const publicUrlWarning = (value = process.env.PUBLIC_URL) => (String(value || '').trim() && !cleanPublicUrl(value)
-  ? 'PUBLIC_URL is set but not used: it must be only a scheme and a host, like https://news.example.com (no path, query or spaces). Podcast feed addresses and the same-site check fall back to the address each request arrives at.'
+  ? 'PUBLIC_URL is set but not used: it must be only a scheme and a host, with a port if needed, like https://news.example.com (no path, query, sign-in part or spaces). Podcast feed addresses and the same-site check fall back to the address each request arrives at.'
   : '');
 export function publicOrigin(req, fixed = PUBLIC_URL) {
   if (fixed) return fixed;
