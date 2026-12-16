@@ -2,7 +2,7 @@
 // (src/invites.js) that can be withdrawn on its own.
 // With no ACCESS_CODE set, the server only listens on this computer (localhost).
 import crypto from 'node:crypto';
-import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
+import { readFileSync, writeSync, mkdirSync, openSync, closeSync, fchmodSync, ftruncateSync } from 'node:fs';
 import path from 'node:path';
 import { DATA_DIR } from './paths.js';
 import { inviteForCode, inviteActive, INVITE_ID } from './invites.js';
@@ -21,20 +21,34 @@ const CODE = process.env.ACCESS_CODE || '';
 export function serverSecret(dir = DATA_DIR, fromEnv = process.env.SESSION_SECRET) {
   if (fromEnv) return fromEnv;
   const file = path.join(dir, 'server-secret');
-  const kept = () => { try { const s = readFileSync(file, 'utf8').trim(); return /^[a-f0-9]{64}$/.test(s) ? s : null; } catch { return null; } };
+  // The file is only ever touched through an open descriptor, and is made owner-only before
+  // anything is read from it or written to it: one restored from a backup, or copied by hand,
+  // may have come back readable by other users of the machine.
+  const ownerOnly = (fd) => { try { fchmodSync(fd, 0o600); } catch { /* a filesystem without modes */ } };
+  const kept = () => {
+    let fd;
+    try {
+      fd = openSync(file, 'r');
+      ownerOnly(fd);
+      const s = readFileSync(fd, 'utf8').trim();
+      return /^[a-f0-9]{64}$/.test(s) ? s : null;
+    } catch { return null; } finally { if (fd !== undefined) closeSync(fd); }
+  };
+  const write = (flags) => {
+    const fd = openSync(file, flags, 0o600);
+    try { ownerOnly(fd); ftruncateSync(fd, 0); writeSync(fd, made + '\n', 0); } finally { closeSync(fd); }
+    return made;
+  };
   const made = crypto.randomBytes(32).toString('hex');
   try {
     mkdirSync(dir, { recursive: true });
     const have = kept();
     if (have) return have;
-    try { writeFileSync(file, made + '\n', { mode: 0o600, flag: 'wx' }); return made; }
+    try { return write('wx'); }
     catch (e) {
       if (e.code !== 'EEXIST') throw e;
       // Another process starting at the same moment wrote it first: use theirs. A damaged file is replaced.
-      const theirs = kept();
-      if (theirs) return theirs;
-      writeFileSync(file, made + '\n', { mode: 0o600 });
-      return made;
+      return kept() || write('r+');
     }
   } catch (e) {
     console.warn(`[auth] could not keep the signing secret in ${dir} (${e.code || e.message}). Sign-ins and podcast feed addresses will end when the server restarts. Set SESSION_SECRET to a long random value, or make the data folder writable.`);

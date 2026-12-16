@@ -3,7 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
-import { mkdtempSync, readFileSync, writeFileSync, statSync, existsSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync, statSync, existsSync, chmodSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -23,6 +23,24 @@ test('with no SESSION_SECRET a random secret is made once, kept private, and use
   if (process.platform !== 'win32') assert.equal(statSync(file).mode & 0o777, 0o600, 'readable by the server’s own user only');
   assert.equal(serverSecret(dir, ''), first, 'the same after a restart, so sign-ins and feed addresses survive it');
   assert.notEqual(serverSecret(fresh(), ''), first, 'and different for every installation');
+});
+
+test('a secret file that came back readable by others is made owner-only before it is used', { skip: process.platform === 'win32' }, () => {
+  const dir = fresh();
+  const file = path.join(dir, 'server-secret');
+  const mode = () => statSync(file).mode & 0o777;
+  const secret = serverSecret(dir, '');
+  chmodSync(file, 0o644); // restored from a backup, or copied by hand
+  assert.equal(serverSecret(dir, ''), secret, 'the same secret');
+  assert.equal(mode(), 0o600);
+  // A damaged file with loose permissions: replaced, and the replacement is owner-only too.
+  writeFileSync(file, 'damaged\n');
+  chmodSync(file, 0o666);
+  const next = serverSecret(dir, '');
+  assert.match(next, /^[a-f0-9]{64}$/);
+  assert.notEqual(next, secret);
+  assert.equal(readFileSync(file, 'utf8'), next + '\n', 'nothing of the damaged file is left behind');
+  assert.equal(mode(), 0o600);
 });
 
 test('SESSION_SECRET, when set, is used as it is and nothing is written', () => {
