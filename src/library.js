@@ -156,6 +156,32 @@ export function narrationFor(story, generate) {
   return p;
 }
 
+/**
+ * The deeper briefing for a story (see explore.js), written once per revision of its text and
+ * kept with it. Resolves to null when it could not be written; that is remembered too, so a
+ * rejected briefing is not paid for again on every request.
+ */
+export function depthFor(story, generate, now = Date.now()) {
+  const r = Object.hasOwn(db.stories, story.id) ? db.stories[story.id] : null;
+  if (!r || !r.body) return generate().catch(() => null);
+  const textAt = r.body.generatedAt || 0;
+  const version = r.version;
+  const d = r.depth;
+  if (d && d.version === version && d.textAt === textAt && (d.value || now - d.generatedAt < LIBRARY.retryFailedAfterMs)) { meter.cache('depth', true); return Promise.resolve(d.value); }
+  const key = 'd|' + story.id + '|' + version + '|' + textAt;
+  if (inflight.has(key)) { meter.cache('depth', true); return inflight.get(key); }
+  meter.cache('depth', false);
+  const p = generate()
+    .catch((e) => { console.warn(`[library] deeper briefing rejected for ${story.id}: ${e.message}`); return null; })
+    .then((value) => {
+      // Kept only if the text it was written for is still the text: a rewrite or a correction made meanwhile redoes it.
+      if ((r.body?.generatedAt || 0) === textAt && r.version === version) { r.depth = { value, version, textAt, generatedAt: Date.now() }; touch(); }
+      return value;
+    }).finally(() => inflight.delete(key));
+  inflight.set(key, p);
+  return p;
+}
+
 /** Remember which audio files belong to a story so they can be deleted with it. */
 export function linkAudio(storyId, audioId) {
   const r = db.stories[storyId];

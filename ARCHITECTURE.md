@@ -82,6 +82,25 @@ A reader describes their interests in their own words. The browser maps that des
 topics the newsroom covers and a list of specific things to watch for (`public/welcome.js`), and
 says plainly when it asked for something no licensed source provides. No model call is involved.
 
+## Beyond the edition
+
+`src/explore.js` answers three requests a reader can make. None of them changes the edition, and
+none runs unless the reader asks.
+
+| Request | What comes back | Rules |
+| --- | --- | --- |
+| Continue reading (`/api/more`) | The day's other stories that passed the source checks, eight per page, with how many remain | The reader's stated interests first, then their topics, then the rest; importance decides within each group, never clicks. Every story carries its reason. The last page says so. |
+| Read more about this (`/api/story/more`) | Each report behind the story (best source first), the full licensed text when it is longer than the page, a timeline of who reported it when and what the newsroom changed, and an optional AI briefing | A source's own words appear only where its licence allows the text to be reproduced; other newsrooms are linked, not quoted. The story model carries `deeper`, so the button only appears when there is something further to show. |
+| More like this (same request) | Up to four of today's stories nearest to this one, and up to four names from it to follow | Likeness is shared names first, then headline words, field, topic and region, with a floor: nothing similar means an empty list. Names must be proper nouns the reports repeat. Following a name adds it to the reader's own interests in their browser; it is their action, visible and removable in settings. |
+
+The AI briefing is written once per story version from the same source excerpts as the story,
+must pass the same number check, is stored in the library beside the story and is shared by every
+reader, so it costs one model call per story someone asks about, not one per reader. It is not
+written for a story under an editor's correction. A briefing that fails its checks is not shown
+and is not requested again for a while. Stories reached through Continue reading are written and
+stored the same way as edition stories, so with a paid model a reader who reads to the end of the
+day causes each remaining story to be written once, for everyone.
+
 ## The four formats
 
 | Format | Built from | Where |

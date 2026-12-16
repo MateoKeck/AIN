@@ -39,6 +39,73 @@ function provenance(s) {
   return 'Taken from the sources’ own descriptions. Follow the links below for the full reports.';
 }
 
+const timeOf = (t) => new Date(t).toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' });
+
+/** "Read more about this": everything the newsroom holds on one story beyond its page. */
+function depthEl(d, s) {
+  const b = d.briefing;
+  const full = d.fullText;
+  const said = d.reports.filter((r) => r.said);
+  const parts = [];
+  if (b) {
+    parts.push(h('h2', {}, 'In depth'),
+      b.background.map((p) => h('p', {}, p)),
+      b.known.length ? [h('h3', {}, 'What is established'), h('ul', {}, b.known.map((x) => h('li', {}, x)))] : null,
+      b.unknown.length ? [h('h3', {}, 'What is not yet known'), h('ul', {}, b.unknown.map((x) => h('li', {}, x)))] : null,
+      b.next ? [h('h3', {}, 'What happens next'), h('p', {}, b.next)] : null,
+      h('p', { class: 'provenance' }, 'Written by AI from the sources listed below only, then checked against them.'));
+  }
+  if (full) {
+    parts.push(h('h2', {}, `The full text from ${full.source}`),
+      h('div', { class: 'reader-text' }, full.paragraphs.map((p) => h('p', {}, p))),
+      h('p', { class: 'provenance' }, full.author ? `By ${full.author}. ` : '', 'The original article from ', extLink(full.url, full.source), full.license ? ', used under ' : '.', full.license ? (full.licenseUrl ? extLink(full.licenseUrl, full.license) : full.license) : null, full.license ? '.' : null,
+        full.truncated ? ' It continues at the source.' : null));
+  }
+  if (said.length && (said.length > 1 || !full)) {
+    parts.push(h('h2', {}, said.length > 1 ? 'What each source reported' : 'What the source reported'),
+      h('ul', { class: 'reports' }, said.map((r) => h('li', {},
+        h('p', { class: 'report-head' }, extLink(r.url, r.source), r.kind === 'official' ? ' (its own announcement)' : '', r.publishedAt ? ` · ${timeOf(r.publishedAt)}` : ''),
+        h('p', { class: 'report-title' }, r.title),
+        h('blockquote', {}, r.said)))));
+  }
+  if (d.timeline.length > 1) {
+    parts.push(h('h2', {}, 'How this story developed'),
+      h('ol', { class: 'timeline' }, d.timeline.map((e) => h('li', {}, h('time', { datetime: new Date(e.at).toISOString() }, timeOf(e.at)), h('span', {}, e.text)))));
+  }
+  if (!parts.length) {
+    parts.push(h('p', { class: 'muted' }, s.citations.length > 1
+      ? 'The newsroom holds nothing on this story beyond what is on this page. Each source’s full report is linked below.'
+      : 'The newsroom holds nothing on this story beyond what is on this page. The full report is linked below.'));
+  }
+  return parts;
+}
+
+/** "More like this": today's closest stories, and the subjects this one can be followed by. */
+function relatedEl(d, ctx) {
+  const chip = (name) => {
+    const b = h('button', { type: 'button', class: 'chip', 'aria-pressed': String(ctx.following(name)) }, name);
+    b.addEventListener('click', () => b.setAttribute('aria-pressed', String(ctx.follow(name, b.getAttribute('aria-pressed') !== 'true'))));
+    return b;
+  };
+  return [
+    h('h2', {}, 'More like this'),
+    d.related.length
+      ? h('ul', { class: 'related' }, d.related.map((r) => {
+        const st = statusOf(r);
+        return h('li', {},
+          h('button', { type: 'button', class: 'related-open', onclick: () => ctx.openStory(r.id, 'read', r) }, r.headline),
+          r.summary ? h('p', { class: 'related-dek' }, r.summary) : null,
+          h('div', { class: 'meta' }, h('span', { class: st.kind }, st.short), h('span', {}, ctx.labels[(r.topics || [])[0]] || 'News'), r.publishedAt ? h('span', {}, ago(r.publishedAt)) : null, seenTag(r.id, 'read')));
+      }))
+      : h('p', { class: 'muted' }, 'Nothing else in today’s newsroom is close to this story.'),
+    d.subjects.length ? [
+      h('h3', {}, 'Follow a subject from this story'),
+      h('div', { class: 'chips' }, d.subjects.map(chip)),
+      h('p', { class: 'why-note' }, 'Stories about a subject you follow get their own section in your edition. This is the only thing that changes what you see: what you open or linger on is never used. You can stop following in Preferences.'),
+    ] : null,
+  ];
+}
+
 export function createReader(ctx) {
   const root = $('reader');
   const body = $('readerBody');
@@ -85,8 +152,45 @@ export function createReader(ctx) {
       h('p', { class: 'provenance' }, provenance(s)),
       s.version > 1 && s.history?.length ? h('p', { class: 'why-note' }, `Version ${s.version}. Last change: ${s.history.at(-1).reason}.`) : null,
       first ? h('p', { class: 'original' }, extLink(first.url, s.status === 'data' ? 'See the data at ' : 'Read the original at ', first.source, ' ', icon('external'))) : null,
+      deeper(s),
       h('div', { class: 'reader-foot' }, sourcesPanel(s, { open: true }), whyPanel(s, { open: true })),
     );
+  }
+
+  /**
+   * The two ways further into a story. Nothing is fetched until the reader asks; one request
+   * answers both buttons. A data story is its own source, so it has neither.
+   */
+  function deeper(s) {
+    if (s.status === 'data') return null;
+    const status = h('p', { class: 'deeper-status', role: 'status' });
+    const panels = { depth: h('div', { class: 'deeper-panel', hidden: true }), related: h('div', { class: 'deeper-panel', hidden: true }) };
+    let request = null;
+    const load = () => (request ||= ctx.depth(s.id).catch((e) => { request = null; throw e; }));
+    const show = async (which, button) => {
+      button.disabled = true;
+      status.textContent = 'Looking in today’s newsroom…';
+      try {
+        const d = await load();
+        if (current !== s) return; // another story is on the page now
+        status.textContent = '';
+        fill(panels[which], which === 'depth' ? depthEl(d, s) : relatedEl(d, ctx));
+        panels[which].hidden = false;
+        button.hidden = true;
+        const heading = panels[which].querySelector('h2, p');
+        heading.tabIndex = -1;
+        heading.focus({ preventScroll: true });
+        panels[which].scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+      } catch (e) {
+        if (current !== s) return;
+        status.textContent = e.message === '404' ? 'This story has left today’s newsroom, so there is nothing more to show for it.' : 'Could not load more. Check your connection and try again.';
+        button.disabled = e.message === '404';
+      }
+    };
+    // Offered only when the newsroom holds more than this page shows (story.deeper).
+    const more = s.deeper ? h('button', { type: 'button', class: 'pill-btn', onclick: () => show('depth', more) }, icon('read'), 'Read more about this') : null;
+    const like = h('button', { type: 'button', class: 'pill-btn', onclick: () => show('related', like) }, icon('scroll'), 'More like this');
+    return h('section', { class: 'deeper', 'aria-label': 'More on this story' }, h('div', { class: 'deeper-actions' }, more, like), status, panels.depth, panels.related);
   }
 
   function open(story, { push = true } = {}) {
@@ -114,6 +218,7 @@ export function createReader(ctx) {
     current = null;
     if (pop && history.state?.reader) history.back();
     lastFocus?.focus?.({ preventScroll: true });
+    ctx.afterReading?.();
   }
 
   $('readerBack').addEventListener('click', () => close());

@@ -259,6 +259,13 @@ export function spread(ranked, n, cap = 1) {
   return out.sort((a, b) => ranked.indexOf(a) - ranked.indexOf(b));
 }
 
+/** Which of a reader's own interests ("earthquakes", "interest rates") a story is about. */
+export function interestMatcher(interests = []) {
+  const terms = interests.map((t) => ({ t, re: new RegExp('\\b' + t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i') }));
+  if (!terms.length) return () => [];
+  return (c) => { const text = c.articles.map(textOf).join(' '); return terms.filter((x) => x.re.test(text)).map((x) => x.t); };
+}
+
 /**
  * Select stories for a reader.
  * - front: top confirmed stories overall (never lets anyone live in a bubble)
@@ -268,10 +275,9 @@ export function spread(ranked, n, cap = 1) {
 export function select(assessed, { topics = [], interests = [], max = 24, frontPage = 3, developing = 3 } = {}) {
   // Reader's own interests ("earthquakes", "interest rates"): matching stories get a ranking
   // boost and a "For You" section, even outside the chosen topics. Importance still leads.
-  const terms = interests.map((t) => ({ t, re: new RegExp('\\b' + t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i') }));
-  const matchOf = (c) => { const text = c.articles.map(textOf).join(' '); return terms.filter((x) => x.re.test(text)).map((x) => x.t); };
+  const matchOf = interestMatcher(interests);
   const ok = assessed.filter((c) => c.status !== 'excluded')
-    .map((c) => { const matched = terms.length ? matchOf(c) : []; return matched.length ? { ...c, matched, rank: c.importance + POLICY.interestBoost } : { ...c, matched, rank: c.importance }; })
+    .map((c) => { const matched = matchOf(c); return matched.length ? { ...c, matched, rank: c.importance + POLICY.interestBoost } : { ...c, matched, rank: c.importance }; })
     .sort((a, b) => b.importance - a.importance);
   const chosen = new Set(topics);
   // General news: the most important verified or direct-from-source stories, whatever the reader's topics.
