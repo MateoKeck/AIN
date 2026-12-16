@@ -159,7 +159,12 @@ async function login(req, res) {
 // Where this app is reached from outside, for the absolute addresses a podcast feed needs.
 // PUBLIC_URL settles it; otherwise it is read from the request, and a Host header that is not a
 // plain host name is not repeated back.
-const PUBLIC_URL = /^https?:\/\/[^\s/]+$/i.test((process.env.PUBLIC_URL || '').replace(/\/+$/, '')) ? process.env.PUBLIC_URL.replace(/\/+$/, '') : '';
+export const cleanPublicUrl = (value) => { const v = String(value || '').trim().replace(/\/+$/, ''); return /^https?:\/\/[^\s/?#]+$/i.test(v) ? v : ''; };
+const PUBLIC_URL = cleanPublicUrl(process.env.PUBLIC_URL);
+/** What to tell the operator at startup when PUBLIC_URL was set but cannot be used. */
+export const publicUrlWarning = (value = process.env.PUBLIC_URL) => (String(value || '').trim() && !cleanPublicUrl(value)
+  ? 'PUBLIC_URL is set but not used: it must be only a scheme and a host, like https://news.example.com (no path, query or spaces). Podcast feed addresses and the same-site check fall back to the address each request arrives at.'
+  : '');
 export function publicOrigin(req, fixed = PUBLIC_URL) {
   if (fixed) return fixed;
   const host = String(req.headers.host || '');
@@ -512,6 +517,7 @@ export function start(port = PORT, host = HOST) {
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   start().then(() => {
     console.log(`${BRAND.name} running at http://localhost:${PORT}`);
+    if (publicUrlWarning()) console.warn(publicUrlWarning());
     console.log(authRequired() ? 'Private access: sign-in with ACCESS_CODE is required.' : 'No ACCESS_CODE set: reachable from this computer only. Set ACCESS_CODE to share it.');
     console.log(`Sources: ${ACTIVE_SOURCES.length} authorized, ${SOURCES.length - ACTIVE_SOURCES.length} disabled pending permission. Writer: ${llmEnabled() ? 'Claude' : 'extractive (no ANTHROPIC_API_KEY)'}. Voice: ${ttsUsage().label}.`);
     refresh().then(() => {

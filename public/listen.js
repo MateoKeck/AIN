@@ -52,7 +52,8 @@ export function createListen(root, ctx) {
     // A real file exists only when the server voiced the episode (a device voice cannot be saved).
     const hasFile = rundown.voice.mode !== 'device' && rundown.segments.some((s) => s.audioUrl);
     const download = hasFile ? h('a', { class: 'pill-btn', href: `/api/episode?${rundown.query}&download=1`, download: '' }, icon('download'), 'Download episode') : null;
-    const follow = hasFile ? h('p', { class: 'ep-follow' }, h('button', { type: 'button', class: 'text-btn', onclick: () => ctx.openPodcast() }, 'Get this every day in your podcast app')) : null;
+    // The feed is offered whenever the server voices the briefing, whether or not today's parts are made yet.
+    const follow = rundown.voice.mode !== 'device' ? h('p', { class: 'ep-follow' }, h('button', { type: 'button', class: 'text-btn', onclick: () => ctx.openPodcast() }, 'Get this every day in your podcast app')) : null;
     const voiceLine = rundown.voice.mode === 'device' ? 'Narrated by your device’s voice' : `Synthetic voice: ${rundown.voice.label}`;
 
     root.append(h('div', { class: 'listen' },
