@@ -279,6 +279,8 @@ test('a story that entered the edition after the reader loaded theirs is not los
   do {
     page = (await get('/api/more?seen=' + have.join(','))).body;
     for (const s of page.stories) { if (s.id === late) found = true; have.push(s.id); }
+    assert.equal(page.remaining, page.total - page.offset - page.stories.length, 'the numbers come from one list, so they add up');
+    assert.equal(page.total, getState().assessed.filter((c) => c.status !== 'excluded').length - onPage.length, 'everything outside what their page shows of the edition');
   } while (page.remaining > 0 && ++pages < 30);
   assert.ok(found, 'it comes with Continue reading, since it is not on their page');
   assert.equal(new Set(have).size, have.length, 'and nothing is shown twice');
