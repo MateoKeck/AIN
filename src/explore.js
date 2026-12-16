@@ -9,11 +9,12 @@
 //
 // The same rules as the edition apply: only stories that passed the source checks, ranked by
 // importance and never by clicks, with the same facts for every reader.
+import crypto from 'node:crypto';
 import { getState } from './pipeline.js';
 import { editionFor } from './editions.js';
 import { writeStory, storiesOf, sourceExcerpts, sourceWords, ungroundedNumbers } from './edition.js';
 import { interestMatcher } from './verify.js';
-import { depthFor as storedDepth } from './library.js';
+import { depthFor as storedDepth, atRevision } from './library.js';
 import { claudeText, llmEnabled } from './llm.js';
 import { tagsOf } from './tags.js';
 import { tokenize, splitSentences } from './text.js';
@@ -24,9 +25,11 @@ const RELATED_MIN_SCORE = 2.5; // more than a shared topic and region: a shared 
 const REPORTS_MAX = 12;
 const SAID_MAX = 420;
 
-/** Today's stories that passed the checks and are not in this edition, most relevant to this reader first. */
-function beyond(edition, profile) {
-  const have = new Set(storiesOf(edition).map((s) => s.id));
+/**
+ * Today's stories that passed the checks and that the reader does not have, most relevant to
+ * this reader first. What they have is the edition, unless the caller names it (`have`).
+ */
+function beyond(edition, profile, have = new Set(storiesOf(edition).map((s) => s.id))) {
   const chosen = new Set(profile.topics);
   const matchOf = interestMatcher(profile.interests);
   const muteOf = interestMatcher(profile.mute || []);
@@ -46,20 +49,22 @@ function beyond(edition, profile) {
 
 /**
  * One page of "Continue reading": the next stories the reader does not have yet. `seen` names
- * the ones already on their page. Naming them, rather than counting them, is what keeps the
- * list whole while the newsroom moves: if a story they were shown is removed, or a new one
- * arrives above it, a count would skip or repeat one. (`offset` still works for a caller that
- * only counts.) The answer says how many are left, so the app can always tell the reader where
- * the end is.
+ * everything on their page, the edition they were given included. Naming it, rather than
+ * counting, is what keeps the list whole while the newsroom moves: a story removed from their
+ * page, a new one arriving above the rest, or one that has entered the edition since they
+ * loaded it would each make a count skip or repeat a story. (`offset` still works for a caller
+ * that only counts, against the edition as it is now.) The answer says how many are left, so
+ * the app can always tell the reader where the end is.
  */
 export async function moreFor(profile, { offset = 0, limit = MORE_PAGE, seen = null } = {}) {
   const edition = await editionFor(profile);
-  const rest = beyond(edition, profile);
+  const rest = beyond(edition, profile); // outside the edition as it is now
   let left;
-  if (seen) { const have = new Set(seen); left = rest.filter((c) => !have.has(c.id)); }
+  if (seen) left = beyond(edition, profile, new Set(seen)); // outside what this reader's page shows
   else left = rest.slice(Math.min(Math.max(0, Math.floor(offset) || 0), rest.length));
   const stories = await Promise.all(left.slice(0, limit).map(writeStory));
-  return { editionId: edition.id, offset: rest.length - left.length, stories, total: rest.length, remaining: left.length - stories.length };
+  const shown = seen ? rest.filter((c) => seen.includes(c.id)).length : rest.length - left.length;
+  return { editionId: edition.id, offset: shown, stories, total: rest.length, remaining: left.length - stories.length };
 }
 
 /** How many stories "Continue reading" would offer, without writing any of them. */
@@ -268,7 +273,10 @@ export async function depthFor(id, profile) {
     // that fails its checks is simply not shown: the rest of the page stands without it.
     // Not under an editor's correction: the briefing is written from the sources, and the editor has said the sources' account needed correcting.
     // It is written from this snapshot of the facts (`c`) for this revision of the text (`story`); the library keeps or shows it only while both still stand.
-    llmEnabled() && !story.correction ? storedDepth(story, c, () => briefing(c)) : null,
+    // `basis` is every report the model reads, so a report revised by its publisher redoes the briefing even when the story's own text stands.
+    llmEnabled() && !story.correction ? storedDepth(story, c, () => briefing(c), { basis: crypto.createHash('sha1').update(sourceExcerpts(c)).digest('base64url').slice(0, 16) }) : null,
   ]);
-  return { id, version: story.version, fullText: fullTextOf(c, story), reports: reportsOf(c, story), timeline: timelineOf(c, story), briefing: deeper, related, subjects: subjectsOf(c) };
+  // The other stories took time to write too. An editor may have corrected this one meanwhile: a briefing from before that is not shown.
+  const briefingNow = deeper && atRevision(story) ? deeper : null;
+  return { id, version: story.version, fullText: fullTextOf(c, story), reports: reportsOf(c, story), timeline: timelineOf(c, story), briefing: briefingNow, related, subjects: subjectsOf(c) };
 }
