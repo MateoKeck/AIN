@@ -173,6 +173,20 @@ export const saved = {
 };
 
 /**
+ * Of the copies of one story a page holds (the edition's, one fetched since, one handed over
+ * with a click), the one to show: the latest text, by the server's stamp on it (`asOf`). An
+ * editor may have corrected the story since the edition loaded. The first given wins a tie.
+ */
+export function newestCopy(...copies) {
+  return copies.filter(Boolean).reduce((best, s) => (!best || (s.asOf || 0) > (best.asOf || 0) ? s : best), undefined);
+}
+
+/** A link that can be passed on: a whole http(s) address, or nothing. A prefix alone ("https://[") is not one. */
+export function webLink(url) {
+  try { const u = new URL(String(url || '')); return u.protocol === 'https:' || u.protocol === 'http:' ? u.href : ''; } catch { return ''; }
+}
+
+/**
  * What Settings keeps of the two lists a reader types: at most `max` of each. A subject in both
  * is followed, since asking for more of something outranks asking for less. That is judged by
  * the interests that are kept, not by everything typed: an interest beyond the limit is not

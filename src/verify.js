@@ -259,11 +259,21 @@ export function spread(ranked, n, cap = 1) {
   return out.sort((a, b) => ranked.indexOf(a) - ranked.indexOf(b));
 }
 
+/**
+ * A pattern that finds a word or phrase where a word begins, whatever follows: "earthq" finds
+ * "earthquake", "rate" does not find "karate". A word is letters and digits of any script, so
+ * "édouard" finds "Édouard" and "rate" does not find "célébrate" (`\b` only knows A to Z).
+ * Text it is tried on should be in the same normal form: see `sameForm`.
+ */
+export const fromWordStart = (t) => new RegExp('(?<![\\p{L}\\p{N}_])' + sameForm(t).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'iu');
+/** One spelling for a letter with an accent, however it was typed or published. */
+export const sameForm = (text) => String(text ?? '').normalize('NFC');
+
 /** Which of a reader's own interests ("earthquakes", "interest rates") a story is about. */
 export function interestMatcher(interests = []) {
-  const terms = interests.map((t) => ({ t, re: new RegExp('\\b' + t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i') }));
+  const terms = interests.map((t) => ({ t, re: fromWordStart(t) }));
   if (!terms.length) return () => [];
-  return (c) => { const text = c.articles.map(textOf).join(' '); return terms.filter((x) => x.re.test(text)).map((x) => x.t); };
+  return (c) => { const text = sameForm(c.articles.map(textOf).join(' ')); return terms.filter((x) => x.re.test(text)).map((x) => x.t); };
 }
 
 /**

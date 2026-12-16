@@ -1,7 +1,7 @@
 // One personalized daily edition, four ways to follow it: Read, Listen, Watch, Scroll.
 // This file loads the edition once and hands the SAME stories to every format.
 import { $, h, api, ago, icon, setIcon, statusOf, extLink, seenTag } from './dom.js';
-import { prefs, seen, saved, requestOrder, visits, typedSubjects } from './store.js';
+import { prefs, seen, saved, requestOrder, visits, typedSubjects, newestCopy } from './store.js';
 import { Player } from './player.js';
 import { renderRead } from './read.js';
 import { createReader } from './article.js';
@@ -254,7 +254,8 @@ function ensureRundown() {
 
 /** Open the same story in another format. `story` is a fallback copy for stories no longer in the paper. */
 async function openStory(id, format, story) {
-  const s = state.stories.get(id) || state.extra.get(id) || story;
+  // The latest text this page holds: the edition's copy, unless one fetched since is newer.
+  const s = newestCopy(state.stories.get(id), state.extra.get(id), story);
   if (format === 'read') {
     if (s?.citations) { reader.open(s); return; }
     toast('That story is no longer in today’s edition.');
@@ -379,7 +380,14 @@ async function openAbout() {
 // ---- beyond the edition, when the reader asks ----------------------------------
 /** A story from outside the edition, kept so it can be opened, saved and returned to. */
 function keepExtra(stories) {
-  for (const s of stories) if (!state.stories.has(s.id)) state.extra.set(s.id, s);
+  for (const s of stories) {
+    // The edition's own copy is the one to open, unless this is a later text: an editor has
+    // corrected the story since the edition loaded. Then it is the later text that opens, for
+    // the reasons the edition gave for showing the story.
+    const mine = state.stories.get(s.id);
+    if (newestCopy(mine, state.extra.get(s.id), s) !== s) continue;
+    state.extra.set(s.id, mine ? { ...s, why: mine.why, placement: mine.placement, matched: mine.matched } : s);
+  }
 }
 /** "Continue reading": the next page of today's other stories. */
 async function more(seen) {

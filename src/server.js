@@ -283,7 +283,8 @@ async function handleApi(req, url, res, session) {
   }
   if (p === '/api/search') {
     // Today's verified stories that mention every word asked for. The words are used once and not kept.
-    return json(req, res, 200, await searchFor(url.searchParams.get('q') || '', parseProfile(url.searchParams)));
+    try { return json(req, res, 200, await searchFor(url.searchParams.get('q') || '', parseProfile(url.searchParams))); }
+    catch (e) { if (e.code === 'BUSY') return json(req, res, 503, { error: 'The newsroom is being updated. Try again in a moment.' }); throw e; }
   }
   if (p === '/api/story') {
     // One story a reader asked for by id (from the corrections record), as today's newsroom holds it.

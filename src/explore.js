@@ -13,7 +13,7 @@ import crypto from 'node:crypto';
 import { getState } from './pipeline.js';
 import { editionFor } from './editions.js';
 import { writeStory, storiesOf, sourceExcerpts, sourceWords, ungroundedNumbers } from './edition.js';
-import { interestMatcher } from './verify.js';
+import { interestMatcher, fromWordStart, sameForm } from './verify.js';
 import { depthFor as storedDepth, atRevision } from './library.js';
 import { claudeText, llmEnabled } from './llm.js';
 import { tagsOf } from './tags.js';
@@ -227,7 +227,7 @@ export function subjectsOf(c) {
 export const SEARCH_MAX = 12; // a short list to choose from, not a feed
 /** The words of a search, cleaned the way interests are: lower case, letters and digits, at most six of them. */
 export function searchTerms(q) {
-  return [...new Set(String(q || '').slice(0, 80).toLowerCase().replace(/[^\p{L}\p{N} '&-]/gu, ' ').split(/\s+/).filter((w) => w.length >= 2))].slice(0, 6);
+  return [...new Set(sameForm(q || '').slice(0, 80).toLowerCase().replace(/[^\p{L}\p{N} '&-]/gu, ' ').split(/\s+/).filter((w) => w.length >= 2))].slice(0, 6);
 }
 /**
  * Today's verified stories that mention every word searched for. The same pool as the edition
@@ -239,15 +239,24 @@ export async function searchFor(q, profile) {
   const terms = searchTerms(q);
   if (!terms.length) return { q: '', terms, stories: [], total: 0 };
   const inText = interestMatcher(terms);
-  const inHeadline = terms.map((t) => new RegExp('\\b' + t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i'));
+  const inHeadline = terms.map(fromWordStart);
   const matchOf = interestMatcher(profile?.interests || []);
-  const hits = getState().assessed
-    .filter((c) => c.status !== 'excluded' && inText(c).length === terms.length)
-    .map((c) => ({ c, score: inHeadline.filter((re) => c.articles.some((a) => re.test(a.title))).length }))
-    .sort((a, b) => b.score - a.score || b.c.importance - a.c.importance);
-  const stories = await Promise.all(hits.slice(0, SEARCH_MAX).map(({ c }) => writeStory({ ...c, matched: matchOf(c), placement: 'search', searched: terms.join(' ') })));
-  return { q: terms.join(' '), terms, stories, total: hits.length };
+  // Writing the stories found can take a moment, and an editor may take a story or a publisher
+  // down meanwhile. Either one has the newsroom assessed afresh (`rev`), so an answer put
+  // together across such a change is not given: the search is made again on what stands now.
+  for (let attempt = 1; ; attempt++) {
+    const { assessed, rev } = getState();
+    const hits = assessed
+      .filter((c) => c.status !== 'excluded' && inText(c).length === terms.length)
+      .map((c) => ({ c, score: inHeadline.filter((re) => c.articles.some((a) => re.test(sameForm(a.title)))).length }))
+      .sort((a, b) => b.score - a.score || b.c.importance - a.c.importance);
+    const stories = await Promise.all(hits.slice(0, SEARCH_MAX).map(({ c }) => writeStory({ ...c, matched: matchOf(c), placement: 'search', searched: terms.join(' ') })));
+    if (getState().rev === rev) return { q: terms.join(' '), terms, stories, total: hits.length };
+    // Changing again and again: say so, rather than answer with what may have been taken down.
+    if (attempt >= SEARCH_TRIES) throw Object.assign(new Error('the newsroom is being updated'), { code: 'BUSY' });
+  }
 }
+const SEARCH_TRIES = 3;
 
 /** One story by id, for a reader who asked for it by name (from the corrections record). Null when today's newsroom does not hold it. */
 export async function storyFor(id, profile) {
