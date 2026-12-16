@@ -93,9 +93,9 @@ The magnifier in the top bar searches today's stories: the ones that passed the 
 not the wider web. Every word typed has to be in the story; a headline match comes first, then
 importance. What a reader looks for is not kept or counted, and never shapes their edition.
 
-A story's Share button passes on its headline and the link to the original report at its
-publisher, through the device's own share sheet where there is one and the clipboard where there
-is not. The app itself stays private; nothing shared goes through this server.
+A story's Share and Copy link buttons pass on its headline and the link to the original report
+at its publisher: Share through the device's own share sheet, where there is one, and Copy link
+through the clipboard, always. The app itself stays private; nothing shared goes through this server.
 
 Settings has a text size for reading (standard, large, extra large). Like the colour theme, it
 belongs to the device and is not synced.

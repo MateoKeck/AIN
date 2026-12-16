@@ -87,6 +87,7 @@ test('a word begins where a letter of any script does not come before it', async
   fresh([
     { title: 'Édouard Lefèvre named to lead the food safety office', summary: 'The agency said Édouard Lefèvre starts next month.' },
     { title: 'Agency will célébrate its centenary with an open day', summary: 'E\u0301lodie Marchetti will host the open day at headquarters.' },
+    { title: 'Agency publishes notice on कीमत of imported infant formula', summary: 'The notice sets out how the कीमत is reported by importers.' },
   ]);
   const named = (await search('édouard')).body;
   assert.equal(named.total, 1);
@@ -99,6 +100,14 @@ test('a word begins where a letter of any script does not come before it', async
   assert.ok(!fromWordStart('rate').test('célébrate') && fromWordStart('rate').test('the interest rate') && fromWordStart('earthq').test('An earthquake'));
   assert.ok(fromWordStart('édouard').test(sameForm('E\u0301douard')));
   assert.ok(fromWordStart('c++ (draft)').test('The C++ (draft) standard'), 'still plain text, not a pattern');
+  // Scripts that write a vowel as a mark after its letter: the mark belongs to the word, in the
+  // text and in what is typed.
+  assert.deepEqual(searchTerms('कीमत'), ['कीमत'], 'the word is kept whole');
+  assert.equal((await search('कीमत')).body.total, 1);
+  assert.equal((await search('मत')).body.total, 0, 'not found after a vowel mark, in the middle of a word');
+  assert.ok(fromWordStart('मत').test('यह मत है') && !fromWordStart('मत').test('कीमत'));
+  const { parseProfile } = await import('../src/editions.js');
+  assert.deepEqual(parseProfile(new URLSearchParams({ interests: 'कीमत' })).interests, ['कीमत'], 'and an interest in such a script is kept whole too');
 });
 
 test('a story taken down while a search is writing its results is not in the answer', async () => {

@@ -227,7 +227,7 @@ export function subjectsOf(c) {
 export const SEARCH_MAX = 12; // a short list to choose from, not a feed
 /** The words of a search, cleaned the way interests are: lower case, letters and digits, at most six of them. */
 export function searchTerms(q) {
-  return [...new Set(sameForm(q || '').slice(0, 80).toLowerCase().replace(/[^\p{L}\p{N} '&-]/gu, ' ').split(/\s+/).filter((w) => w.length >= 2))].slice(0, 6);
+  return [...new Set(sameForm(q || '').slice(0, 80).toLowerCase().replace(/[^\p{L}\p{N}\p{M} '&-]/gu, ' ').split(/\s+/).filter((w) => w.length >= 2))].slice(0, 6);
 }
 /**
  * Today's verified stories that mention every word searched for. The same pool as the edition

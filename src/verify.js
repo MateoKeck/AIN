@@ -263,9 +263,11 @@ export function spread(ranked, n, cap = 1) {
  * A pattern that finds a word or phrase where a word begins, whatever follows: "earthq" finds
  * "earthquake", "rate" does not find "karate". A word is letters and digits of any script, so
  * "édouard" finds "Édouard" and "rate" does not find "célébrate" (`\b` only knows A to Z).
+ * The marks that many scripts write after a letter (the vowel signs of Hindi, say) are part of
+ * the word too: "मत" is not found in the middle of "कीमत".
  * Text it is tried on should be in the same normal form: see `sameForm`.
  */
-export const fromWordStart = (t) => new RegExp('(?<![\\p{L}\\p{N}_])' + sameForm(t).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'iu');
+export const fromWordStart = (t) => new RegExp('(?<![\\p{L}\\p{N}\\p{M}_])' + sameForm(t).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'iu');
 /** One spelling for a letter with an accent, however it was typed or published. */
 export const sameForm = (text) => String(text ?? '').normalize('NFC');
 

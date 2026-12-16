@@ -38,7 +38,7 @@ export function parseProfile(params) {
   const valid = new Set(ACTIVE_TOPICS.map((t) => t.id));
   let topics = [...new Set((params.get('topics') || '').split(','))].filter((t) => valid.has(t));
   if (!topics.length) topics = ACTIVE_TOPICS.slice(0, 3).map((t) => t.id);
-  const terms = (name) => [...new Set((params.get(name) || '').split(',').map((s) => s.trim().toLowerCase().replace(/[^\p{L}\p{N} '&-]/gu, '')).filter((s) => s.length >= 3 && s.length <= 40))].slice(0, 12);
+  const terms = (name) => [...new Set((params.get(name) || '').split(',').map((s) => s.trim().toLowerCase().replace(/[^\p{L}\p{N}\p{M} '&-]/gu, '')).filter((s) => s.length >= 3 && s.length <= 40))].slice(0, 12);
   const interests = terms('interests');
   // Subjects the reader asked to see fewer stories about. Something they also follow is followed.
   const mute = terms('mute').filter((t) => !interests.includes(t));
