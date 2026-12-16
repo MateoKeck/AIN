@@ -21,13 +21,38 @@ const DAYS_KEPT = 60;
 const NAME_MAX = 60;
 export const INVITE_ID = /^[a-f0-9]{10}$/;
 
-const shape = (saved = {}) => ({ invites: Array.isArray(saved.invites) ? saved.invites.filter((i) => i && INVITE_ID.test(i.id) && typeof i.hash === 'string') : [] });
+const entry = (i) => !!i && typeof i === 'object' && !Array.isArray(i) && INVITE_ID.test(i.id) && typeof i.hash === 'string';
+const shape = (saved = {}) => ({ invites: Array.isArray(saved.invites) ? saved.invites.filter(entry) : [] });
+/**
+ * The file's contents as the invite list, or an error (code SHAPE) if it is not one: the root
+ * must be an object whose `invites` is a list, and every entry must be an invite. `{"invites":[]}`
+ * is a real, empty list; `[]`, `{"invites":"…"}` or a list with a damaged entry is not a list
+ * anything may be concluded from.
+ */
+function understood(saved) {
+  const ok = !!saved && typeof saved === 'object' && !Array.isArray(saved) && Array.isArray(saved.invites) && saved.invites.every(entry);
+  if (!ok) throw Object.assign(new Error('not an invite list'), { code: 'SHAPE' });
+  return shape(saved);
+}
 let db = shape();
 // Whether the list was read. No file yet is an empty list; a file that is there but cannot be
-// read or understood is not: nothing may be concluded from invites that merely failed to load.
+// read or understood is not: nothing may be concluded from invites that merely failed to load
+// (see forgetInactive in sync.js, which deletes the copies of invites that are no longer active).
 let loaded = true;
-try { db = shape(JSON.parse(readFileSync(FILE, 'utf8'))); }
-catch (e) { loaded = e.code === 'ENOENT'; if (!loaded) console.warn(`[invites] could not read ${FILE}: ${e.message}`); }
+function loadFrom(file) {
+  let text;
+  try { text = readFileSync(file, 'utf8'); }
+  catch (e) { loaded = e.code === 'ENOENT'; if (!loaded) console.warn(`[invites] could not read ${file}: ${e.message}`); db = shape(); return; }
+  try { db = understood(JSON.parse(text)); loaded = true; return; }
+  catch (e) { console.warn(`[invites] ${file} is not an invite list (${e.message}); nothing is concluded from it`); }
+  loaded = false;
+  // What can be made out is still used, so the people in it can sign in. The file as it was
+  // found is kept beside it: the next save writes the list as understood, not as found.
+  try { db = shape(JSON.parse(text)); } catch { db = shape(); }
+  // Named after its contents, so finding the same damaged file at every start keeps one copy, not one per start.
+  try { writeFileSync(`${file}.bad-${crypto.createHash('sha256').update(text).digest('hex').slice(0, 12)}`, text, { mode: 0o600 }); } catch (e) { console.warn(`[invites] could not keep a copy of the damaged file: ${e.message}`); }
+}
+loadFrom(FILE);
 export const invitesLoaded = () => loaded;
 let byHash = new Map();
 let byId = new Map();
@@ -148,6 +173,6 @@ export function listInvites() {
 /** Test helpers. */
 export function resetInvites() { clearTimeout(timer); timer = null; dirty = false; failures = 0; db = shape(); loaded = true; index(); }
 /** What a restart would find: the file as it is, without saving first. */
-export function reloadInvitesFromDisk() { db = shape(JSON.parse(readFileSync(FILE, 'utf8'))); loaded = true; index(); }
+export function reloadInvitesFromDisk() { loadFrom(FILE); index(); }
 /** Test helper: as if the invite file had been unreadable at startup. */
 export function markInvitesUnread() { loaded = false; }

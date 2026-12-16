@@ -596,7 +596,7 @@ async function main() {
   document.querySelectorAll('.tabs a, .brand').forEach((a) => a.addEventListener('click', (e) => { e.preventDefault(); switchTab(a.dataset.tab || 'read'); }));
   window.addEventListener('hashchange', () => { const t = location.hash.slice(1); if (TABS.includes(t) && t !== state.tab) switchTab(t, { push: false }); });
   window.addEventListener('de:saved', paintSavedCount);
-  window.addEventListener('de:saved-full', (e) => toast(`You have ${e.detail.max} saved stories, the most that are kept. Remove one to save another.`));
+  window.addEventListener('de:saved-full', (e) => toast(`You’ve reached the limit of ${e.detail.max} saved stories. Remove one to save another.`));
   paintSavedCount();
 
   // Settings and saved stories that follow the reader between devices, if they switched that on.
