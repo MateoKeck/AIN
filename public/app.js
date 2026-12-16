@@ -12,7 +12,7 @@ import { runWelcome, bindDescribe } from './welcome.js';
 
 const TABS = ['read', 'listen', 'watch', 'scroll'];
 const FALLBACK_BRAND = { name: 'AINA', edition: 'AINA Daily', tagline: 'Your news. Your way.', promise: 'Stay informed, not addicted.', pitch: 'One personalized daily edition. Four ways to stay informed.', formats: [['Read', 'when you have time.'], ['Listen', 'when you’re on the move.'], ['Watch', 'when you want a broadcast.'], ['Scroll', 'when you have a few minutes.']] };
-const state = { tab: 'read', config: { brand: FALLBACK_BRAND, topics: [], voice: { mode: 'device', label: 'your device’s voice' }, writer: 'extractive', signOut: false }, edition: null, stories: new Map(), rundown: null, rundownPromise: null, rundownGen: 0, keep: new Set() };
+const state = { tab: 'read', config: { brand: FALLBACK_BRAND, topics: [], voice: { mode: 'device', label: 'your device’s voice' }, writer: 'extractive', signOut: false }, edition: null, stories: new Map(), extra: new Map(), followed: false, rundown: null, rundownPromise: null, rundownGen: 0, keep: new Set() };
 const labels = { foryou: 'For You' };
 const player = new Player();
 
@@ -21,10 +21,10 @@ const ctx = {
   get brand() { return state.config.brand; },
   get config() { return state.config; },
   tab: () => state.tab,
-  story: (id) => state.stories.get(id),
+  story: (id) => state.stories.get(id) || state.extra.get(id),
   notice: () => state.edition?.notice || null,
   inEpisode: (id) => !state.rundown || state.rundown.segments.some((s) => s.storyId === id),
-  openStory, switchTab, toast, openSaved, skipIds, openPodcast,
+  openStory, switchTab, toast, openSaved, skipIds, openPodcast, more, depth, following, follow, afterReading,
 };
 const reader = createReader(ctx);
 const listen = createListen($('view-listen'), ctx);
@@ -145,6 +145,7 @@ async function fetchEdition({ cleared = false } = {}) {
   }
   if (!editions.claim(mine)) return false;
   state.edition = edition;
+  state.extra.clear(); // stories from beyond the last edition go with it
   state.stories = new Map([...edition.front, ...(edition.developing || []), ...(edition.data || []), ...edition.sections.flatMap((s) => s.stories)].map((s) => [s.id, s]));
   drawEdition(edition);
   return true;
@@ -210,7 +211,7 @@ function ensureRundown() {
 
 /** Open the same story in another format. `story` is a fallback copy for stories no longer in the paper. */
 async function openStory(id, format, story) {
-  const s = state.stories.get(id) || story;
+  const s = state.stories.get(id) || state.extra.get(id) || story;
   if (format === 'read') {
     if (s?.citations) { reader.open(s); return; }
     toast('That story is no longer in today’s edition.');
@@ -315,6 +316,49 @@ async function openAbout() {
       ? h('ul', { class: 'source-list' }, sources.map((s) => h('li', {}, s.url ? extLink(s.url, s.name) : h('strong', {}, s.name), s.license ? h('span', { class: 'license' }, ' · ', s.licenseUrl ? extLink(s.licenseUrl, s.license) : s.license) : null)))
       : h('p', { class: 'muted' }, 'No authorized sources are enabled yet.'));
   } catch { body.lastChild.replaceWith(h('p', { class: 'muted' }, 'Could not load the source list.')); }
+}
+
+// ---- beyond the edition, when the reader asks ----------------------------------
+/** A story from outside the edition, kept so it can be opened, saved and returned to. */
+function keepExtra(stories) {
+  for (const s of stories) if (!state.stories.has(s.id)) state.extra.set(s.id, s);
+}
+/** "Continue reading": the next page of today's other stories. */
+async function more(seen) {
+  const page = await api('/api/more?' + prefs.query(undefined, { seen: seen.join(',') }));
+  keepExtra(page.stories);
+  return page;
+}
+/** "Read more about this" and "More like this", for one story. */
+async function depth(id) {
+  const d = await api('/api/story/more?' + prefs.query(undefined, { id }));
+  keepExtra(d.related);
+  return d;
+}
+// Declared as functions (not constants) because `ctx`, built at the top of this file, names them.
+function sameTerm(a, b) { return a.trim().toLowerCase() === b.trim().toLowerCase(); }
+function following(name) { return (prefs.get().interests || []).some((i) => sameTerm(i, name)); }
+/**
+ * Follow or stop following a subject. This is the only way the edition learns what a reader
+ * wants more of: something they chose, never something they clicked. Returns whether it is
+ * followed now; the edition is rebuilt when the story is closed.
+ */
+function follow(name, on) {
+  const now = (prefs.get().interests || []).filter((i) => !sameTerm(i, name));
+  if (on) {
+    if (now.length >= 12) { toast('You already follow 12 subjects. Remove one in Preferences first.'); return false; }
+    now.push(name.trim().toLowerCase());
+  }
+  prefs.set({ interests: now });
+  state.followed = true;
+  toast(on ? `Following ${name}. Matching stories get their own section in your edition.` : `No longer following ${name}.`);
+  return on;
+}
+/** After a story is closed: if the reader changed what they follow, their edition is built again. */
+function afterReading() {
+  if (!state.followed) return;
+  state.followed = false;
+  loadEdition();
 }
 
 // ---- the briefing in a podcast app ---------------------------------------------

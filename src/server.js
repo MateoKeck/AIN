@@ -20,6 +20,8 @@ import { BRAND } from './brand.js';
 import { imageFor, dropImagesOf } from './images.js';
 import { dataState, dropDataGroup, DATA_SOURCES } from './datadesk.js';
 import { createInvite, revokeInvite, listInvites, noteOpened, inviteName } from './invites.js';
+import { moreFor, moreCount, depthFor, MORE_PAGE } from './explore.js';
+import { STORY_ID } from './editions.js';
 import { podcastFeed, podcastEpisode, podcastChapters, podcastAvailable, podcastEnabled, feedQuery } from './podcast.js';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'public');
@@ -259,7 +261,21 @@ async function handleApi(req, url, res, session) {
   if (p === '/api/edition') {
     const edition = await editionFor(parseProfile(url.searchParams), { uid: deviceId(req.headers.cookie) });
     if (session.invite) noteOpened(session.invite); // that they opened it today; never what they read
-    return json(req, res, 200, edition);
+    // `more`: how many other verified stories today's newsroom holds, for "Continue reading".
+    return json(req, res, 200, { ...edition, more: await moreCount(parseProfile(url.searchParams)) });
+  }
+  if (p === '/api/more') {
+    // "Continue reading": a page of today's other stories, with how many are left after it.
+    // `seen` lists the stories already on the reader's page; `offset` is the older way of asking, by count.
+    const offset = Number(url.searchParams.get('offset'));
+    const seen = url.searchParams.has('seen') ? url.searchParams.get('seen').split(',').filter((id) => STORY_ID.test(id)).slice(0, 500) : null;
+    return json(req, res, 200, await moreFor(parseProfile(url.searchParams), { offset: Number.isInteger(offset) && offset >= 0 && offset <= 5000 ? offset : 0, limit: MORE_PAGE, seen }));
+  }
+  if (p === '/api/story/more') {
+    // "Read more about this" and "More like this", for one story.
+    const id = url.searchParams.get('id') || '';
+    const depth = STORY_ID.test(id) ? await depthFor(id, parseProfile(url.searchParams)) : null;
+    return depth ? json(req, res, 200, depth) : json(req, res, 404, { error: 'That story is no longer in today’s newsroom.' });
   }
   if (p === '/api/rundown') return json(req, res, 200, await rundownFor(parseProfile(url.searchParams)));
   if (p === '/api/feed') return json(req, res, 200, await feedFor(parseProfile(url.searchParams)));

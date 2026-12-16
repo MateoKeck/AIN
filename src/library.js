@@ -156,6 +156,52 @@ export function narrationFor(story, generate) {
   return p;
 }
 
+/**
+ * The deeper briefing for a story (see explore.js), written once per revision of its text and
+ * kept with it. Resolves to null when it could not be written; that is remembered too, so a
+ * rejected briefing is not paid for again on every request.
+ *
+ * `story` is the revision the reader is being shown and `c` the cluster the briefing is written
+ * from. A briefing is read from the record, kept in it and handed back only while the record is
+ * still at that revision and still rests on those facts. If it has moved on (a newer write, an
+ * editor's correction, before this call or while the model was writing), the answer is null:
+ * the page stands without a briefing, and the next request writes one from the newer facts.
+ */
+export function depthFor(story, c, generate, { basis = '', now = Date.now() } = {}) {
+  const r = Object.hasOwn(db.stories, story.id) ? db.stories[story.id] : null;
+  // No record: the story was removed while it was being written. A removed story gets no briefing.
+  if (!r || !r.body) return Promise.resolve(null);
+  const material = JSON.stringify(factsOf(c));
+  const textAt = r.body.generatedAt || 0;
+  const version = r.version;
+  const current = () => db.stories[story.id] === r && r.version === version && (r.body?.generatedAt || 0) === textAt && r.material === material && !r.correction;
+  if (version !== story.version || !current()) return Promise.resolve(null);
+  // `basis` stands for everything the briefing is written from (every report's text, not only the
+  // lead's, which is all the story's own facts track): a kept briefing is used only for the same basis.
+  const d = r.depth;
+  if (d && d.version === version && d.textAt === textAt && (d.basis || '') === basis && (d.value || now - d.generatedAt < LIBRARY.retryFailedAfterMs)) { meter.cache('depth', true); return Promise.resolve(d.value); }
+  const key = 'd|' + story.id + '|' + version + '|' + textAt + '|' + basis;
+  if (inflight.has(key)) { meter.cache('depth', true); return inflight.get(key); }
+  meter.cache('depth', false);
+  const p = generate()
+    .catch((e) => { console.warn(`[library] deeper briefing rejected for ${story.id}: ${e.message}`); return null; })
+    .then((value) => {
+      // The text it was written for is no longer the text: it is neither kept nor shown.
+      if (!current()) return null;
+      r.depth = { value, version, textAt, basis, generatedAt: Date.now() };
+      touch();
+      return value;
+    }).finally(() => inflight.delete(key));
+  inflight.set(key, p);
+  return p;
+}
+
+/** Whether the library still holds this story at the revision given, with no correction on it. */
+export function atRevision(story) {
+  const r = Object.hasOwn(db.stories, story.id) ? db.stories[story.id] : null;
+  return !!r && r.version === story.version && !r.correction;
+}
+
 /** Remember which audio files belong to a story so they can be deleted with it. */
 export function linkAudio(storyId, audioId) {
   const r = db.stories[storyId];

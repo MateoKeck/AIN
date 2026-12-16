@@ -65,7 +65,7 @@ export function toArticle(item, src, now = Date.now()) {
     ? { url: cleanUrl(item.image.url), alt: item.image.alt || '', credit: grant.credit || p.attribution || src.name, license: grant.license || p.license, group: src.group }
     : null;
   return {
-    title: item.title, summary, body, image, categories: item.categories || [], author, url,
+    title: item.title, summary, body, textOk: p.fullText === true, image, categories: item.categories || [], author, url,
     publishedAt: Math.min(item.publishedAt ?? now, now), // undated or future-dated items count as "now"
     source: src.name, sourceId: src.id, sourceGroup: src.group, tier: src.tier, topicHints: src.topics,
     kind: src.kind || 'newsroom', orgType: src.orgType || null, topicLock: !!src.lock, form: src.form || null, disclosure: src.disclosure || null,

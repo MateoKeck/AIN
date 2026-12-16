@@ -141,6 +141,11 @@ function whyFor(c) {
   if (c.placement === 'front') return 'One of today’s most important stories, shown to every reader.';
   if (c.placement === 'developing') return 'Important, but not yet verified. Shown so you are aware of it.';
   if (c.placement === 'foryou') return `Matches an interest you told us about: ${c.matched.join(', ')}.`;
+  // Beyond the edition, asked for by the reader ("Continue reading", "More like this").
+  if (c.placement === 'more-interest') return `Not in your edition, but it matches an interest you told us about: ${c.matched.join(', ')}.`;
+  if (c.placement === 'more-topic') return `More from a topic you follow${TOPIC_LABELS[c.moreTopic] ? ': ' + TOPIC_LABELS[c.moreTopic] : ''}. It ranked below the stories in your edition.`;
+  if (c.placement === 'more') return 'Outside the topics you follow. You asked to see more of today’s stories.';
+  if (c.placement === 'related') return 'Similar to a story you were reading: it names the same people or organizations, or covers the same field.';
   if (c.placement && TOPIC_LABELS[c.placement]) return `From a topic you follow: ${TOPIC_LABELS[c.placement]}.`;
   return null;
 }
@@ -176,6 +181,9 @@ export async function writeStory(c) {
     citations: citations(c),
     excerptOf: body.excerptOf || null,
     disclosure: c.disclosure || null,
+    // Whether "Read more about this" has anything to add: more than one report to set side by
+    // side, licensed text longer than the page shows, or a model to write a deeper briefing.
+    deeper: (llmEnabled() && !body.correction) || c.articles.length > 1 || c.articles.some((a) => a.textOk && (a.body || '').length > (body.article || body.summary || '').length + 400),
     media: mediaFor(c, body),
   };
 }

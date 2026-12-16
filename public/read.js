@@ -103,6 +103,8 @@ export function renderRead(edition, ctx) {
     app.append(h('div', { class: 'cols' }, sec.stories.map((s) => storyEl(s, ctx, { kicker: sec.topic === 'foryou', picture: true }))));
   }
 
+  app.append(editionEnd(edition, ctx));
+
   // A story counts as read once its summary has been on screen for a few seconds.
   if ('IntersectionObserver' in window) {
     const timers = new Map();
@@ -115,6 +117,57 @@ export function renderRead(edition, ctx) {
     }, { threshold: 0.6 });
     app.querySelectorAll('[data-story]').forEach((el) => readObserver.observe(el));
   }
+}
+
+/**
+ * The end of the edition, and the way past it. The edition stays a finite briefing; the day's
+ * other verified stories are shown only when the reader asks, a page at a time, and the count
+ * of what is left is always in view, so there is an end to reach.
+ */
+function editionEnd(edition, ctx) {
+  const count = edition.front.length + (edition.developing || []).length + (edition.data || []).length + edition.sections.reduce((n, s) => n + s.stories.length, 0);
+  const plural = (n) => `${n} ${n === 1 ? 'story' : 'stories'}`;
+  const list = h('div', { class: 'cols more-cols' });
+  const head = sectionHead('more', 'More from today', { note: 'Outside your edition, and checked the same way. Most relevant to you first, then by importance.' });
+  const status = h('p', { class: 'end-status', role: 'status' });
+  const button = h('button', { type: 'button', class: 'primary' }, 'Continue reading');
+  let shown = 0;
+  // Everything on the page, the edition included: the next request names it, so nothing is skipped or shown twice
+  // even if the newsroom has moved on since this edition was loaded.
+  const have = [...edition.front, ...(edition.developing || []), ...(edition.data || []), ...(edition.forYou || []), ...edition.sections.flatMap((sec) => sec.stories)].map((s) => s.id);
+  const paint = (remaining) => {
+    button.hidden = remaining <= 0;
+    button.textContent = shown ? `Show ${Math.min(remaining, 8)} more` : 'Continue reading';
+    status.textContent = remaining > 0
+      ? (shown ? `${plural(remaining)} left today.` : `${remaining} more ${remaining === 1 ? 'story' : 'stories'} today, beyond your edition.`)
+      : shown ? 'That is everything today’s newsroom has verified. You’re up to date.' : '';
+  };
+  head.hidden = true;
+  button.addEventListener('click', async () => {
+    button.disabled = true;
+    status.textContent = 'Loading…';
+    try {
+      const page = await ctx.more(have);
+      const fresh = page.stories.filter((s) => !document.getElementById('story-' + s.id));
+      const els = fresh.map((s) => storyEl(s, ctx, { picture: true }));
+      head.hidden = false;
+      list.append(...els);
+      els.forEach((el) => readObserver?.observe(el));
+      have.push(...page.stories.map((s) => s.id));
+      shown += page.stories.length;
+      paint(page.remaining);
+      // Keyboard and screen-reader users land on the first new story, not back at the button.
+      els[0]?.querySelector('.hed-link')?.focus({ preventScroll: true });
+    } catch {
+      status.textContent = 'Could not load more stories. Check your connection and try again.';
+    }
+    button.disabled = false;
+  });
+  paint(edition.more || 0);
+  return h('section', { class: 'edition-end', 'aria-label': 'End of your edition' },
+    h('p', { class: 'end-note' }, `That is your edition: ${plural(count)}.`, edition.more ? '' : ' You’re up to date.'),
+    head, list,
+    h('div', { class: 'end-actions' }, button, status));
 }
 
 /** Bring one story into view on the front page. */

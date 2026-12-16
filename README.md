@@ -61,6 +61,20 @@ npm run sources-doc
 usage, and `sources-doc` regenerates [docs/SOURCES.md](docs/SOURCES.md). Editorial controls are
 `npm run admin -- <command>` (see [ARCHITECTURE.md](ARCHITECTURE.md)), or the editor console below.
 
+### Reading further
+
+The edition is a finite briefing, and it stays one. Going further is always the reader's choice:
+
+- **Continue reading** at the foot of Read brings in the rest of the day's verified stories, eight
+  at a time, with a count of how many are left and a plain end: "You're up to date."
+- **Read more about this** on a story opens everything the newsroom holds on it: what each source
+  reported, the full text where the licence allows it, how the story developed and, with
+  `ANTHROPIC_API_KEY` set, a deeper briefing (background, what is known, what is not, what happens
+  next) checked against the sources like every other AI text.
+- **More like this** lists up to four of today's stories closest to the one being read, and offers
+  the names in it (an organization, a person, a place) to follow. Nothing is followed unless the
+  reader chooses it; reading a story never changes tomorrow's edition.
+
 ### Editor console
 
 With `ADMIN_TOKEN` set, open `/editor` in the app (there is a link at the foot of the Read page
@@ -158,12 +172,13 @@ evaluated, and which tools are worth connecting next are in [docs/MEDIA.md](docs
 | `src/verify.js` | Trust checks, ranking, source variety, selection |
 | `src/library.js`, `edition.js` | The shared content library and the story writer |
 | `src/editions.js` | The personal editor |
+| `src/explore.js` | Beyond the edition: Continue reading, Read more about this, More like this |
 | `src/script.js`, `tts.js` | The rundown and the voice |
 | `src/feed.js` | Scroll |
 | `src/datadesk.js`, `media.js`, `images.js` | Data stories, the visual chosen for each story, the licensed image proxy |
 | `src/meter.js` | Cost instrumentation |
 | `public/` | The app: `read.js`, `article.js`, `listen.js`, `watch.js`, `broadcast.js`, `scroll.js`, `welcome.js`, shared `player.js`, `store.js`, `dom.js` |
-| `test/` | `node --test` suites: end-to-end passes over HTTP, editorial safety and hostile input (`hardening.test.js`), the offline worker (`sw.test.js`), the paid AI paths against stand-ins (`ai.test.js`) |
+| `test/` | `node --test` suites: end-to-end passes over HTTP, editorial safety and hostile input (`hardening.test.js`), the offline worker (`sw.test.js`), the paid AI paths against stand-ins (`ai.test.js`, `explore-ai.test.js`) |
 | `docs/` | [Sources and licences](docs/SOURCES.md), [audio and video](docs/MEDIA.md), [deployment](docs/DEPLOY.md) |
 
 ## Known limits
