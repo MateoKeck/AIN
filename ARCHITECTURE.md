@@ -123,6 +123,17 @@ covered) still lives in the browser; syncing it across devices needs accounts, w
 
 Admin commands need `ADMIN_TOKEN` in `.env`. Without it the endpoints do not exist.
 
+## Access
+
+| Need | How it works |
+| --- | --- |
+| The owner's code | `ACCESS_CODE`. With none set the server answers on this computer only and asks for nothing. |
+| Personal invite codes | `npm run admin -- invite "Name"` makes a 12-character code for one person (`src/invites.js`). It is shown once; `data/invites.json` holds only a SHA-256 hash, and guesses at the sign-in form are rate limited. |
+| Sessions | A signed cookie. The owner's is `expiry.mac`; an invited reader's is `expiry.inviteId.mac`, so the signature covers whose session it is. Every request checks that the invite is still active. |
+| Withdrawing one person | `npm run admin -- revoke-invite <id>`: their sessions stop on the next request and the code no longer signs in. An edition already saved on their device for offline reading stays there. |
+| Withdrawing everyone | Change `ACCESS_CODE` or `SESSION_SECRET` and restart: every session ends. Invite codes stay valid, so invited readers sign in again with the same code. |
+| Who opened it | `npm run admin -- invites` lists each invite with the last time its reader opened an edition and the days they did. Which stories anyone read is never recorded. |
+
 ## Measuring cost
 
 `src/meter.js` records model tokens by purpose, audio characters and minutes, bytes stored and

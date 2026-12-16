@@ -11,7 +11,7 @@ import { refresh, getState, takeDownStory, recluster } from './pipeline.js';
 import { parseProfile, editionFor, rundownFor, feedFor } from './editions.js';
 import { audioFor, ttsUsage, AUDIO_MIME, episodeFor } from './tts.js';
 import { llmEnabled } from './llm.js';
-import { authRequired, checkCode, sessionCookie, clearCookie, validSession, allowAttempt, clearAttempts, adminEnabled, validAdmin, deviceId, deviceCookie } from './auth.js';
+import { authRequired, signIn, sessionCookie, clearCookie, sessionOf, allowAttempt, clearAttempts, adminEnabled, validAdmin, deviceId, deviceCookie } from './auth.js';
 import { dropPublisher } from './pipeline.js';
 import { invalidateEditions } from './editions.js';
 import { correctStory, restoreStory, removedStories, removePublisher, unblockPublisher, libraryStats, listStories } from './library.js';
@@ -19,6 +19,7 @@ import { meter, report as costReport } from './meter.js';
 import { BRAND } from './brand.js';
 import { imageFor, dropImagesOf } from './images.js';
 import { dataState, dropDataGroup, DATA_SOURCES } from './datadesk.js';
+import { createInvite, revokeInvite, listInvites, noteOpened, inviteName } from './invites.js';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'public');
 const PORT = Number(process.env.PORT || 3000);
@@ -131,9 +132,10 @@ async function login(req, res) {
   if (!allowAttempt(ip)) return json(req, res, 429, { error: 'Too many attempts. Try again in a few minutes.' });
   let code = '';
   try { code = String(JSON.parse(await readBody(req)).code || ''); } catch { return json(req, res, 400, { error: 'Bad request' }); }
-  if (!checkCode(code)) return json(req, res, 401, { error: 'That code is not right.' });
+  const who = signIn(code);
+  if (!who) return json(req, res, 401, { error: 'That code is not right.' });
   clearAttempts(ip);
-  return json(req, res, 200, { ok: true }, { 'set-cookie': sessionCookie(req.headers['x-forwarded-proto'] === 'https') });
+  return json(req, res, 200, { ok: true }, { 'set-cookie': sessionCookie(req.headers['x-forwarded-proto'] === 'https', Date.now(), who.invite) });
 }
 
 function sendAudio(req, res, buf, mime = 'audio/mpeg', extra = {}) {
@@ -147,12 +149,12 @@ function sendAudio(req, res, buf, mime = 'audio/mpeg', extra = {}) {
   return send(req, res, 206, { ...headers, 'content-range': `bytes ${start}-${end}/${buf.length}`, 'content-length': end - start + 1 }, buf.subarray(start, end + 1));
 }
 
-async function handleApi(req, url, res) {
+async function handleApi(req, url, res, session) {
   const p = url.pathname;
   if (p === '/api/topics') return json(req, res, 200, ACTIVE_TOPICS);
   if (p === '/api/config') {
     // Everything the app shell needs to know about this deployment, in one small request.
-    return json(req, res, 200, { brand: BRAND, topics: ACTIVE_TOPICS, voice: { mode: ttsUsage().mode, label: ttsUsage().label }, writer: llmEnabled() ? 'ai' : 'extractive', signOut: authRequired() });
+    return json(req, res, 200, { brand: BRAND, topics: ACTIVE_TOPICS, voice: { mode: ttsUsage().mode, label: ttsUsage().label }, writer: llmEnabled() ? 'ai' : 'extractive', signOut: authRequired(), reader: session.invite ? inviteName(session.invite) : null });
   }
   const image = /^\/api\/image\/([a-f0-9]{24})$/.exec(p);
   if (image) {
@@ -178,7 +180,11 @@ async function handleApi(req, url, res) {
     await refresh();
     return json(req, res, 200, { ok: true });
   }
-  if (p === '/api/edition') return json(req, res, 200, await editionFor(parseProfile(url.searchParams), { uid: deviceId(req.headers.cookie) }));
+  if (p === '/api/edition') {
+    const edition = await editionFor(parseProfile(url.searchParams), { uid: deviceId(req.headers.cookie) });
+    if (session.invite) noteOpened(session.invite); // that they opened it today; never what they read
+    return json(req, res, 200, edition);
+  }
   if (p === '/api/rundown') return json(req, res, 200, await rundownFor(parseProfile(url.searchParams)));
   if (p === '/api/feed') return json(req, res, 200, await feedFor(parseProfile(url.searchParams)));
   if (p === '/api/episode') {
@@ -217,10 +223,22 @@ async function handleAdmin(req, url, res) {
   const p = url.pathname;
   if (req.method === 'GET' && p === '/api/admin/costs') return json(req, res, 200, costReport({ window: Number(url.searchParams.get('days')) || 30 }));
   if (req.method === 'GET' && p === '/api/admin/library') return json(req, res, 200, { stats: libraryStats(), stories: listStories().slice(0, 200), removed: removedStories() });
+  if (req.method === 'GET' && p === '/api/admin/invites') return json(req, res, 200, { invites: listInvites(), signInRequired: authRequired() });
   if (req.method !== 'POST') return json(req, res, 405, { error: 'method not allowed' });
   let body = {};
   try { body = JSON.parse(await readBody(req, 16384) || '{}'); } catch { return json(req, res, 400, { error: 'bad request' }); }
   if (!body || typeof body !== 'object' || Array.isArray(body)) return json(req, res, 400, { error: 'bad request' }); // "null" and "[]" are valid JSON
+  // Access: nothing about the stories changes, so no edition is rebuilt.
+  if (p === '/api/admin/invite' || p === '/api/admin/revoke-invite') {
+    try {
+      if (p === '/api/admin/invite') return json(req, res, 200, { ok: true, ...createInvite(body.name) });
+      return revokeInvite(String(body.id || '')) ? json(req, res, 200, { ok: true }) : json(req, res, 404, { error: 'no such active invite' });
+    } catch (e) {
+      if (e.code === 'INVALID' || e.code === 'FULL') return json(req, res, 400, { error: e.message });
+      if (e.code === 'STORAGE') return json(req, res, 500, { error: e.message });
+      throw e;
+    }
+  }
   let result;
   if (p === '/api/admin/correct') result = correctStory(String(body.id || ''), body) ? { ok: true } : null;
   else if (p === '/api/admin/remove-story') result = takeDownStory(String(body.id || '')) ? { ok: true } : null;
@@ -285,10 +303,11 @@ export const server = http.createServer(async (req, res) => {
     if (req.method !== 'GET' && req.method !== 'HEAD') return send(req, res, 405, { allow: 'GET, HEAD' }, 'Method not allowed');
     if (p === '/logout') return send(req, res, 302, { location: '/login', 'set-cookie': clearCookie() }, '');
     if (p === '/login' && !authRequired()) return send(req, res, 302, { location: '/' }, '');
-    if (!PUBLIC_PATHS.has(p) && !validSession(req.headers.cookie)) {
+    const session = sessionOf(req.headers.cookie);
+    if (!PUBLIC_PATHS.has(p) && !session) {
       return p.startsWith('/api/') ? json(req, res, 401, { error: 'sign in required' }) : send(req, res, 302, { location: '/login' }, '');
     }
-    if (p.startsWith('/api/')) return await handleApi(req, url, res);
+    if (p.startsWith('/api/')) return await handleApi(req, url, res, session || { invite: null });
     return await serveStatic(req, url, res);
   } catch (e) {
     console.error(e);

@@ -326,6 +326,7 @@ async function main() {
   for (const t of state.config.topics) labels[t.id] = t.label;
   applyBrand();
   $('signOutLine').hidden = !state.config.signOut;
+  $('readerName').textContent = state.config.reader ? `Signed in as ${state.config.reader}. ` : '';
 
   player.addEventListener('storydone', (e) => seen.mark(e.detail.storyId, state.tab === 'watch' ? 'watch' : 'listen'));
   player.addEventListener('state', paintMini);

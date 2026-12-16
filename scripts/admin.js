@@ -6,6 +6,9 @@
 //   npm run admin -- restore-story <storyId>
 //   npm run admin -- remove-publisher <group>      (e.g. globalvoices: deletes its content and blocks re-ingestion)
 //   npm run admin -- unblock-publisher <group>
+//   npm run admin -- invite "Name"                 (a personal access code; shown once, here)
+//   npm run admin -- invites                       (who has a code, and when they last opened the app)
+//   npm run admin -- revoke-invite <inviteId>
 import '../src/env.js';
 
 const [cmd, a, b, c] = process.argv.slice(2);
@@ -25,6 +28,9 @@ const routes = {
   'restore-story': () => call('POST', '/api/admin/restore-story', { id: a }),
   'remove-publisher': () => call('POST', '/api/admin/remove-publisher', { group: a }),
   'unblock-publisher': () => call('POST', '/api/admin/unblock-publisher', { group: a }),
+  invite: () => call('POST', '/api/admin/invite', { name: a }),
+  invites: () => call('GET', '/api/admin/invites'),
+  'revoke-invite': () => call('POST', '/api/admin/revoke-invite', { id: a }),
 };
 if (!routes[cmd]) { console.error('Commands: ' + Object.keys(routes).join(', ')); process.exit(1); }
 try {
