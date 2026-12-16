@@ -14,13 +14,14 @@ import { llmEnabled } from './llm.js';
 import { authRequired, signIn, sessionCookie, clearCookie, sessionOf, allowAttempt, clearAttempts, adminEnabled, validAdmin, adminCookie, clearAdminCookie, validAdminSession, deviceId, deviceCookie, feedToken, feedOwner } from './auth.js';
 import { dropPublisher } from './pipeline.js';
 import { invalidateEditions } from './editions.js';
-import { correctStory, restoreStory, removedStories, removePublisher, unblockPublisher, libraryStats, listStories, storyDetail, blockedPublishers } from './library.js';
+import { correctStory, restoreStory, removedStories, removePublisher, unblockPublisher, libraryStats, listStories, storyDetail, blockedPublishers, correctionsLog } from './library.js';
 import { meter, report as costReport } from './meter.js';
 import { BRAND } from './brand.js';
 import { imageFor, dropImagesOf } from './images.js';
 import { dataState, dropDataGroup, DATA_SOURCES } from './datadesk.js';
 import { createInvite, revokeInvite, listInvites, noteOpened, inviteName } from './invites.js';
-import { moreFor, moreCount, depthFor, MORE_PAGE } from './explore.js';
+import { moreFor, moreCount, depthFor, MORE_PAGE, storyFor, heldToday } from './explore.js';
+import { LIBRARY } from './policy.js';
 import { STORY_ID } from './editions.js';
 import { podcastFeed, podcastEpisode, podcastChapters, podcastAvailable, podcastEnabled, feedQuery } from './podcast.js';
 
@@ -243,6 +244,18 @@ async function handleApi(req, url, res, session) {
     const id = url.searchParams.get('id') || '';
     const depth = STORY_ID.test(id) ? await depthFor(id, parseProfile(url.searchParams)) : null;
     return depth ? json(req, res, 200, depth) : json(req, res, 404, { error: 'That story is no longer in today’s newsroom.' });
+  }
+  if (p === '/api/story') {
+    // One story a reader asked for by id (from the corrections record), as today's newsroom holds it.
+    const id = url.searchParams.get('id') || '';
+    const story = STORY_ID.test(id) ? await storyFor(id, parseProfile(url.searchParams)) : null;
+    return story ? json(req, res, 200, story) : json(req, res, 404, { error: 'That story is no longer in today’s newsroom.' });
+  }
+  if (p === '/api/corrections') {
+    // The public record of what editors changed. `open` says the story can still be read today.
+    const entries = correctionsLog();
+    const held = heldToday(entries.map((e) => e.id).filter(Boolean));
+    return json(req, res, 200, { days: LIBRARY.correctionsDays, entries: entries.map((e) => ({ ...e, open: !!e.id && held.has(e.id) })) });
   }
   if (p === '/api/rundown') return json(req, res, 200, await rundownFor(parseProfile(url.searchParams)));
   if (p === '/api/feed') return json(req, res, 200, await feedFor(parseProfile(url.searchParams)));

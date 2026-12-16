@@ -26,7 +26,8 @@ const FILE = path.join(DATA_DIR, 'library.json');
 // older writer is redone once, quietly: the facts did not change, so readers see no "Updated" mark.
 export const WRITER_VERSION = 6;
 // removed: story id -> { at, urls } for stories an editor took down. Their reports are never clustered again.
-const shape = (saved = {}) => ({ stories: saved.stories || {}, blocked: saved.blocked || [], removed: saved.removed || {} });
+// log: the public record of what editors changed: corrections, corrections lifted, removals. See correctionsLog.
+const shape = (saved = {}) => ({ stories: saved.stories || {}, blocked: saved.blocked || [], removed: saved.removed || {}, log: Array.isArray(saved.log) ? saved.log : [] });
 let db = shape();
 try { db = shape(JSON.parse(readFileSync(FILE, 'utf8'))); } catch { /* first run */ }
 
@@ -218,6 +219,7 @@ export function correctStory(id, { headline, summary, article, note, clear } = {
     r.narration = null;
     r.audio.forEach(deleteAudio);
     r.audio = [];
+    record({ kind: 'lifted', id, headline: r.body.headline, note: 'An editor lifted an earlier correction; the newsroom text is shown again.' });
     flushLibrary();
     return present(r);
   }
@@ -229,8 +231,33 @@ export function correctStory(id, { headline, summary, article, note, clear } = {
   r.narration = null; // the spoken version must be redone from the corrected text
   r.audio.forEach(deleteAudio);
   r.audio = [];
+  record({ kind: 'correction', id, headline: fields.headline || r.body.headline, note: r.correction.note, at: r.correction.at });
   flushLibrary();
   return present(r);
+}
+
+// ---- the public record of editors' changes -------------------------------------------
+/**
+ * Every correction, lifted correction and removal goes on a record readers can see. It is kept
+ * apart from the stories so a correction stays on the record after the story has aged out.
+ * A removed story's headline is never kept: the removal is recorded, what was removed is not.
+ */
+function record({ kind, id = null, headline = null, note = null, count = null, at = Date.now() }) {
+  db.log.push({ at, kind, ...(id ? { id } : {}), ...(headline ? { headline: String(headline).slice(0, 200) } : {}), ...(note ? { note: String(note).slice(0, 400) } : {}), ...(count ? { count } : {}) });
+  if (db.log.length > LIBRARY.correctionsKept) db.log = db.log.slice(-LIBRARY.correctionsKept);
+}
+/** A story taken down takes its entries with it; `blank` keeps the entries but not the headline (it may be the removed publisher's wording). */
+function unrecord(id, { blank = false } = {}) {
+  if (blank) db.log = db.log.map((e) => (e.id === id && e.headline ? (({ headline, ...rest }) => rest)(e) : e));
+  else db.log = db.log.filter((e) => e.id !== id);
+}
+/** Newest first. `headline` is the story's current one while the library still holds it. */
+export function correctionsLog(now = Date.now()) {
+  const cutoff = now - LIBRARY.correctionsDays * 86400000;
+  return [...db.log].filter((e) => e.at >= cutoff).sort((a, b) => b.at - a.at).map((e) => {
+    const r = e.id && Object.hasOwn(db.stories, e.id) ? db.stories[e.id] : null;
+    return { at: e.at, kind: e.kind, id: e.id || null, headline: r?.body ? present(r).headline : e.headline || null, note: e.note || null, count: e.count || null, inForce: e.kind === 'correction' ? !!r?.correction && r.correction.at === e.at : null };
+  });
 }
 
 /**
@@ -246,7 +273,11 @@ export function removeStory(id, { urls = [], exists = false, now = Date.now(), u
   drop(id);
   // `until`: when the removal lapses by itself (a daily data story keeps the same id every day, so
   // taking down today's must not silence the rest of the week). Otherwise the retention period applies.
-  if (had) db.removed[id] = { at: now, urls: [...new Set(urls)].slice(0, MAX_REMOVED_URLS), ...(until ? { until } : {}), ...(title ? { title } : {}) };
+  if (had) {
+    db.removed[id] = { at: now, urls: [...new Set(urls)].slice(0, MAX_REMOVED_URLS), ...(until ? { until } : {}), ...(title ? { title } : {}) };
+    unrecord(id);
+    record({ kind: 'removed', at: now, note: 'An editor removed a story.' });
+  }
   flushLibrary();
   return had;
 }
@@ -292,10 +323,12 @@ export function removePublisher(group, { block = true } = {}) {
   let removed = 0, rewritten = 0;
   for (const r of Object.values(db.stories)) {
     if (!r.groups?.includes(group)) continue;
-    if (r.groups.length === 1) { drop(r.id); removed++; }
-    else { r.groups = r.groups.filter((g) => g !== group); r.material = null; r.narration = null; r.audio.forEach(deleteAudio); r.audio = []; rewritten++; }
+    if (r.groups.length === 1) { drop(r.id); unrecord(r.id); removed++; }
+    else { r.groups = r.groups.filter((g) => g !== group); r.material = null; r.narration = null; r.audio.forEach(deleteAudio); r.audio = []; unrecord(r.id, { blank: true }); rewritten++; }
   }
   if (block && !db.blocked.includes(group)) db.blocked.push(group);
+  // An editor's decision goes on the record; routine licence upkeep (block: false) does not.
+  if (block) record({ kind: 'publisher', note: 'An editor removed a publisher and the stories that relied on it alone.', count: removed });
   flushLibrary();
   return { group, storiesRemoved: removed, storiesToRewrite: rewritten, blocked: block };
 }
@@ -314,6 +347,8 @@ export function maintain({ allowedGroups, now = Date.now() } = {}) {
   for (const r of Object.values(db.stories)) if (r.lastSeenAt < cutoff) { drop(r.id); expired++; }
   // A removal is remembered for as long as a story could still be in any feed, then forgotten.
   for (const [id, x] of Object.entries(db.removed)) if (x.at < cutoff || lapsed(x, now)) { delete db.removed[id]; expired++; }
+  const kept = db.log.filter((e) => e.at >= now - LIBRARY.correctionsDays * 86400000);
+  if (kept.length !== db.log.length) { db.log = kept; expired++; }
   const ids = Object.keys(db.stories);
   if (ids.length > LIBRARY.maxStories) ids.sort((a, b) => db.stories[a].lastSeenAt - db.stories[b].lastSeenAt).slice(0, ids.length - LIBRARY.maxStories).forEach((id) => { drop(id); expired++; });
   const audioDeleted = pruneAudio(LIBRARY.audioRetentionDays * 86400000, now);

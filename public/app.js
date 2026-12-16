@@ -361,6 +361,32 @@ function afterReading() {
   loadEdition();
 }
 
+// ---- the record of what editors changed -------------------------------------------
+const CHANGE_KIND = { correction: 'Correction', lifted: 'Correction lifted', removed: 'Story removed', publisher: 'Publisher removed' };
+async function openCorrections() {
+  const body = $('correctionsBody');
+  body.replaceChildren(h('p', { class: 'loading' }, 'Getting the record…'));
+  $('correctionsDialog').showModal();
+  let log;
+  try { log = await api('/api/corrections'); }
+  catch { return body.replaceChildren(h('p', {}, 'Could not get the record. Check your connection and try again.')); }
+  const intro = h('p', {}, `When an editor corrects a story, lifts a correction or removes something, it is recorded here for ${log.days} days. Automatic updates, when sources report something new, are marked on the story itself.`);
+  if (!log.entries.length) return body.replaceChildren(intro, h('p', { class: 'muted' }, `No corrections or removals in the last ${log.days} days.`));
+  const open = async (id) => {
+    try {
+      if (!ctx.story(id)) keepExtra([await api('/api/story?' + prefs.query(undefined, { id }))]);
+      $('correctionsDialog').close();
+      openStory(id, 'read');
+    } catch { toast('That story is no longer in today’s newsroom.'); }
+  };
+  body.replaceChildren(intro, h('ol', { class: 'change-log' }, log.entries.map((e) => h('li', {},
+    h('p', { class: 'change-meta' }, h('strong', {}, CHANGE_KIND[e.kind] || 'Change'), ' · ', h('time', { datetime: new Date(e.at).toISOString(), title: new Date(e.at).toLocaleString() }, ago(e.at)),
+      e.kind === 'correction' && e.inForce === false ? ' · no longer in force' : ''),
+    e.headline ? h('p', { class: 'change-headline' }, e.open ? h('button', { type: 'button', class: 'text-btn', onclick: () => open(e.id) }, e.headline) : e.headline) : null,
+    e.note ? h('p', { class: 'change-note' }, e.note, e.kind === 'publisher' && e.count ? ` ${e.count} ${e.count === 1 ? 'story' : 'stories'} removed.` : '') : null,
+  ))));
+}
+
 // ---- the briefing in a podcast app ---------------------------------------------
 async function openPodcast() {
   const body = $('podcastBody');
@@ -433,6 +459,7 @@ async function main() {
   });
   $('savedBtn').addEventListener('click', openSaved);
   $('aboutBtn').addEventListener('click', openAbout);
+  $('correctionsBtn').addEventListener('click', openCorrections);
   $('count').addEventListener('input', () => { $('countOut').textContent = $('count').value; });
   $('settingsBtn').addEventListener('click', async () => {
     if (await openPrefs()) { scroll.reset(); await loadEdition(); if (state.tab === 'scroll') scroll.show(); }

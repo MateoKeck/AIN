@@ -63,6 +63,8 @@ export const LIBRARY = {
   maxStories: 5000,
   retryFailedAfterMs: 30 * 60 * 1000, // don't pay to retry a rejected AI write more often than this
   historyKept: 10,
+  correctionsKept: 300,      // the public corrections log: entries kept, and for how long. It outlives the stories
+  correctionsDays: 90,       // themselves, so a correction stays on the record after its story has left the library
 };
 
 // --- Briefing length (Listen / Watch) -----------------------------------------

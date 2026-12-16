@@ -135,6 +135,7 @@ order, and how the briefing opens. Two readers who both get a story get identica
 - Every story ends with its sources and a "Why this story?" panel: how it was checked and why it ranks where it does.
 - AI-written text is rejected if it contains a number that is not in the sources.
 - Ranking uses importance and verification. Nothing measures or optimizes clicks, watch time or engagement.
+- Every editor's correction, lifted correction and removal is listed for readers under "Corrections and changes" for 90 days, after the story itself has gone. A removal is recorded without naming what was removed.
 - Personalization changes selection and order. It never changes facts.
 
 ## Content
