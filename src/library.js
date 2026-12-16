@@ -73,13 +73,20 @@ function changeReason(before, after) {
   return 'Lead report changed';
 }
 
+// When the text readers are shown was last put together here: written, rewritten, corrected by
+// an editor, or a correction lifted. Each of those gets a time of its own, later than the one
+// before it, so two saved copies of one story can always be told apart (see `asOf` in sync.js).
+// Records from before this was kept answer with the times they do have.
+const textStamp = (r) => Math.max(r.textAt || 0, r.body?.generatedAt || 0, r.correction?.at || 0);
+const restamp = (r) => { r.textAt = Math.max(Date.now(), textStamp(r) + 1); };
+
 function present(r) {
   const fix = r.correction?.fields || {};
   // Key points and the "excerpt of" credit were drawn from the text that was corrected: they go with it.
   const retold = fix.summary || fix.article ? { takeaways: [], excerptOf: null } : null;
   return {
     ...r.body, ...fix, ...retold,
-    version: r.version, firstSeenAt: r.firstSeenAt, updatedAt: r.body.generatedAt, tags: r.tags,
+    version: r.version, firstSeenAt: r.firstSeenAt, updatedAt: r.body.generatedAt, asOf: textStamp(r), tags: r.tags,
     history: r.history.slice(-3),
     correction: r.correction ? { at: r.correction.at, note: r.correction.note } : null,
   };
@@ -121,6 +128,7 @@ export function bodyFor(c, generate, now = Date.now()) {
     r.facts = facts;
     r.material = material;
     r.writer = WRITER_VERSION;
+    restamp(r); // a new text, even when an editor's correction still covers part of it
     r.body = { headline: body.headline, summary: body.summary, article: body.article || body.summary, takeaways: body.takeaways || [], generatedBy: body.generatedBy, excerptOf: body.excerptOf || null, generatedAt: Date.now() };
     r.tags = tagsOf(c);
     if (reason) r.history = [...r.history, { version: r.version, at: r.body.generatedAt, reason }].slice(-LIBRARY.historyKept);
@@ -238,6 +246,7 @@ export function correctStory(id, { headline, summary, article, note, clear } = {
   if (!r || !r.body) return null;
   if (clear) {
     if (!r.correction) return present(r);
+    restamp(r); // the newsroom text is shown again: not the same text as the corrected one
     r.correction = null;
     r.version++;
     r.history = [...r.history, { version: r.version, at: Date.now(), reason: 'An editor lifted the correction; the newsroom text is shown again' }].slice(-LIBRARY.historyKept);
@@ -250,6 +259,7 @@ export function correctStory(id, { headline, summary, article, note, clear } = {
   }
   const fields = Object.fromEntries(Object.entries({ headline, summary, article }).filter(([, v]) => typeof v === 'string' && v.trim()).map(([k, v]) => [k, v.trim()]));
   if (fields.summary && !fields.article) fields.article = fields.summary;
+  restamp(r); // a second correction to one story is a different text again
   r.correction = { at: Date.now(), note: String(note || 'This story has been corrected.').slice(0, 400), fields };
   r.version++;
   r.history = [...r.history, { version: r.version, at: r.correction.at, reason: 'Correction: ' + r.correction.note }].slice(-LIBRARY.historyKept);
