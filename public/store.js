@@ -171,7 +171,10 @@ export const visits = {
   /** Call once when the app opens. Returns when the previous visit was, or 0 if there was none. */
   open(now = Date.now()) {
     const v = get('de:visit', { at: 0, last: 0 });
-    if (now - v.at > SAME_VISIT_MS) { v.last = v.at; }
+    // A stored time ahead of the clock (the clock was changed) is not "just now" for ever: it is
+    // dropped, and this visit starts the count again.
+    if (v.at > now) v.last = 0;
+    else if (now - v.at > SAME_VISIT_MS) v.last = v.at;
     v.at = now;
     put('de:visit', v);
     return v.last || 0;

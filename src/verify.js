@@ -299,27 +299,29 @@ export function select(assessed, { topics = [], interests = [], mute = [], max =
 
   const muteOf = interestMatcher(mute);
   const quiet = (c) => muteOf(c).length > 0;
-  let held = 0;
-
-  const forYou = ok.filter((c) => c.matched.length && !taken.has(c.id) && !quiet(c)).sort((a, b) => b.rank - a.rank).slice(0, 6);
-  for (const c of forYou) { taken.add(c.id); c.placement = 'foryou'; }
-
-  const sections = new Map();
-  for (const c of ok) {
-    if (taken.has(c.id)) continue;
-    const primary = c.topics.find((t) => chosen.has(t.topic));
-    if (!primary && !c.matched.length) continue;
-    if (quiet(c)) { held++; continue; } // it would have been in a section or For You
-    if (!primary) continue;
-    const arr = sections.get(primary.topic) || [];
-    c.placement = primary.topic;
-    arr.push(c);
-    sections.set(primary.topic, arr);
-  }
   const perSection = Math.max(2, Math.floor((max - frontPage) / Math.max(1, chosen.size)));
-  const out = [];
-  for (const [topic, arr] of sections) out.push({ topic, stories: spread(arr, perSection, Math.max(1, Math.ceil(perSection / 2))) });
-  out.sort((a, b) => topics.indexOf(a.topic) - topics.indexOf(b.topic));
-  if (forYou.length) out.unshift({ topic: 'foryou', stories: forYou });
+  /** For You and the topic sections, leaving out whatever `skip` says. Changes nothing it is given. */
+  const place = (skip) => {
+    const used = new Set(taken);
+    const forYou = ok.filter((c) => c.matched.length && !used.has(c.id) && !skip(c)).sort((a, b) => b.rank - a.rank).slice(0, 6);
+    for (const c of forYou) used.add(c.id);
+    const sections = new Map();
+    for (const c of ok) {
+      if (used.has(c.id) || skip(c)) continue;
+      const primary = c.topics.find((t) => chosen.has(t.topic));
+      if (!primary) continue;
+      if (!sections.has(primary.topic)) sections.set(primary.topic, []);
+      sections.get(primary.topic).push(c);
+    }
+    const placed = [...sections].map(([topic, arr]) => ({ topic, stories: spread(arr, perSection, Math.max(1, Math.ceil(perSection / 2))) }));
+    placed.sort((a, b) => topics.indexOf(a.topic) - topics.indexOf(b.topic));
+    if (forYou.length) placed.unshift({ topic: 'foryou', stories: forYou });
+    return placed;
+  };
+  const out = place(quiet);
+  for (const section of out) for (const c of section.stories) c.placement = section.topic;
+  // What muting actually cost this reader: the stories that would have been on the page without
+  // it. A muted story that would not have made a section anyway is not counted as left out.
+  const held = mute.length ? place(() => false).flatMap((section) => section.stories).filter(quiet).length : 0;
   return { front, developing: dev, sections: out, held };
 }
