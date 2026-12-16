@@ -18,6 +18,7 @@ import path from 'node:path';
 import { DATA_DIR } from './paths.js';
 import { STORY_ID } from './editions.js';
 import { onWithdrawn } from './library.js';
+import { inviteActive } from './invites.js';
 
 const FILE = path.join(DATA_DIR, 'sync.json');
 export const SYNC = {
@@ -27,23 +28,42 @@ export const SYNC = {
   goneDays: 30,           // how long "this was removed" is remembered, so another device does not bring it back
   maxGone: 300,
   maxBodyBytes: 400000,   // one request: about 100 saved stories with room to spare
+  withdrawnDays: 180,     // how long an editor's removal is remembered, so a device that was offline cannot bring the story back
+  maxWithdrawn: 5000,
+  retryMs: 5000,          // a save that failed is tried again after this long
 };
 const READER = /^(owner|[a-f0-9]{10})$/;
 const WORD = /^[a-z][a-z-]{0,19}$/;
 
-let db = { readers: {} };
-try { const saved = JSON.parse(readFileSync(FILE, 'utf8')); if (saved && typeof saved.readers === 'object' && saved.readers) db = { readers: saved.readers }; } catch { /* first run */ }
+// readers: one copy per reader. withdrawn: stories an editor removed (id -> when), kept apart
+// from any reader's copy so the removal holds for every device, whenever it next visits.
+let db = { readers: {}, withdrawn: {} };
+const shape = (saved) => ({ readers: saved && typeof saved.readers === 'object' && saved.readers ? saved.readers : {}, withdrawn: saved && typeof saved.withdrawn === 'object' && saved.withdrawn && !Array.isArray(saved.withdrawn) ? saved.withdrawn : {} });
+try { db = shape(JSON.parse(readFileSync(FILE, 'utf8'))); } catch { /* first run */ }
 let timer = null;
-function touch() { if (!timer) { timer = setTimeout(flushSync, 2000); timer.unref?.(); } }
+let write = (file, data) => { writeFileSync(file + '.tmp', data, { mode: 0o600 }); renameSync(file + '.tmp', file); };
+function touch(ms = 2000) { if (!timer) { timer = setTimeout(flushSync, ms); timer.unref?.(); } }
+/**
+ * Write the copy to disk now. If that fails, what is in memory is still what will be written:
+ * it is tried again shortly, and again, until it succeeds. Returns whether this attempt did.
+ */
 export function flushSync() {
   clearTimeout(timer);
   timer = null;
   try {
     mkdirSync(DATA_DIR, { recursive: true });
-    writeFileSync(FILE + '.tmp', JSON.stringify(db), { mode: 0o600 });
-    renameSync(FILE + '.tmp', FILE);
+    write(FILE, JSON.stringify(db));
     return true;
-  } catch (e) { console.warn('[sync] could not save:', e.message); return false; }
+  } catch (e) {
+    console.warn('[sync] could not save, will try again:', e.message);
+    touch(SYNC.retryMs);
+    return false;
+  }
+}
+/** A deletion is only done once it is on disk: otherwise a restart would bring the copy back. */
+function flushOrFail(what) {
+  if (flushSync()) return;
+  throw Object.assign(new Error(`${what}, but it could not be written to disk yet. It will be tried again; until it succeeds, a restart could restore the old copy.`), { code: 'STORAGE' });
 }
 process.once('exit', () => { if (timer) flushSync(); });
 
@@ -115,6 +135,10 @@ export function syncMerge(key, incoming, now = Date.now()) {
     if (body.enable !== true && since <= doc.stoppedAt) return { on: false, stopped: true };
     doc = null; // switched on again: a fresh copy
   }
+  // No copy is ever started by a device that has not just been asked to: one that was switched on
+  // long ago and comes back after the copy was stopped, forgotten or lost is told to stop, and
+  // keeps what it has. Only the reader switching it on (again) uploads anything.
+  if (!doc && body.enable !== true) return { on: false, stopped: true };
   if (!doc) {
     if (Object.keys(db.readers).filter((k) => !db.readers[k].stoppedAt).length >= SYNC.maxReaders) throw Object.assign(new Error('no room for another reader'), { code: 'FULL' });
     doc = blank();
@@ -133,6 +157,9 @@ export function syncMerge(key, incoming, now = Date.now()) {
   }
   // Removed after it was saved: it stays removed. Saved again after it was removed: it stays saved.
   for (const id of Object.keys(saved)) if (gone[id] >= saved[id].savedAt) delete saved[id];
+  // An editor's removal is not the reader's to undo: whenever the device saved it, and whether
+  // or not this copy ever held it, the story is dropped and the device is told it is gone.
+  for (const id of Object.keys(saved)) if (Object.hasOwn(db.withdrawn, id)) { delete saved[id]; gone[id] = now; }
   doc.saved = Object.fromEntries(Object.values(saved).sort((a, b) => b.savedAt - a.savedAt).slice(0, SYNC.maxSaved).map((e) => [e.id, e]));
   doc.gone = Object.fromEntries(Object.entries(gone).filter(([, at]) => at >= cutoff).sort((a, b) => b[1] - a[1]).slice(0, SYNC.maxGone));
   doc.at = now;
@@ -141,33 +168,53 @@ export function syncMerge(key, incoming, now = Date.now()) {
   return { on: true, ...view(doc) };
 }
 
-/** The reader stopped: the copy is deleted now, and only the fact that it was stopped is kept, so their other devices stop too. */
+/**
+ * The reader stopped: the copy is deleted now, and only the fact that it was stopped is kept, so
+ * their other devices stop too. Throws (code STORAGE) if the deletion could not be written to
+ * disk; it is then retried until it is.
+ */
 export function syncStop(key, now = Date.now()) {
   if (!has(key)) return false;
   db.readers[key] = { stoppedAt: now };
-  flushSync();
+  flushOrFail('The copy was deleted');
   return true;
 }
 
-/** An invite was revoked: nothing of that person's is kept. */
+/** An invite was revoked: nothing of that person's is kept. Throws (code STORAGE) like syncStop. */
 export function syncForget(key) {
   if (!has(key)) return false;
   delete db.readers[key];
-  flushSync();
+  flushOrFail('The copy was deleted');
   return true;
 }
 
 /**
+ * Copies that belong to an invite that is no longer active are deleted. Revoking an invite
+ * does this at once (syncForget); this is the backstop for a deletion that never reached the
+ * disk before a restart, so it does not depend on the invite being revoked a second time.
+ */
+export function forgetInactive(active = inviteActive) {
+  let n = 0;
+  for (const key of Object.keys(db.readers)) if (key !== 'owner' && !active(key)) { delete db.readers[key]; n++; }
+  if (n) flushSync();
+  return n;
+}
+forgetInactive();
+
+/**
  * Stories an editor took down (or whose publisher was removed) leave every reader's saved list
- * here, and each of their devices drops its own copy at its next visit.
+ * here, and each of their devices drops its own copy at its next visit. The removal is also
+ * remembered on its own, so a device that was offline, or a copy that never held the story,
+ * cannot bring it back later (see syncMerge).
  */
 export function withdrawSaved(ids, now = Date.now()) {
   let n = 0;
+  for (const id of ids) if (STORY_ID.test(id)) db.withdrawn[id] = now;
   for (const doc of Object.values(db.readers)) {
     if (doc.stoppedAt) continue;
     for (const id of ids) if (Object.hasOwn(doc.saved, id)) { delete doc.saved[id]; doc.gone[id] = now; doc.at = now; n++; }
   }
-  if (n) flushSync();
+  if (ids.length) flushSync();
   return n;
 }
 onWithdrawn(withdrawSaved);
@@ -175,6 +222,12 @@ onWithdrawn(withdrawSaved);
 /** Upkeep: a "stopped" marker has done its job once every device has had time to see it. */
 export function pruneSync(now = Date.now()) {
   for (const [key, doc] of Object.entries(db.readers)) if (doc.stoppedAt && now - doc.stoppedAt > SYNC.goneDays * 86400000) { delete db.readers[key]; touch(); }
+  // Removals are remembered far longer than any story stays in the newsroom, and never without limit.
+  const kept = Object.entries(db.withdrawn).filter(([, at]) => now - at <= SYNC.withdrawnDays * 86400000);
+  if (kept.length !== Object.keys(db.withdrawn).length || kept.length > SYNC.maxWithdrawn) {
+    db.withdrawn = Object.fromEntries(kept.sort((a, b) => b[1] - a[1]).slice(0, SYNC.maxWithdrawn));
+    touch();
+  }
 }
 
 export function syncStats() {
@@ -183,5 +236,8 @@ export function syncStats() {
 }
 
 /** Test helpers. */
-export function resetSync() { db = { readers: {} }; clearTimeout(timer); timer = null; }
-export function reloadSyncFromDisk() { db = { readers: JSON.parse(readFileSync(FILE, 'utf8')).readers }; }
+export function resetSync() { db = { readers: {}, withdrawn: {} }; clearTimeout(timer); timer = null; }
+export function reloadSyncFromDisk() { db = shape(JSON.parse(readFileSync(FILE, 'utf8'))); }
+/** Stand in for the disk (a test makes it fail); call with no argument to put the real one back. */
+export function setSyncWriter(fn) { write = fn || ((file, data) => { writeFileSync(file + '.tmp', data, { mode: 0o600 }); renameSync(file + '.tmp', file); }); }
+export const syncSavePending = () => timer !== null;

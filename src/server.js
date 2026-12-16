@@ -11,7 +11,7 @@ import { refresh, getState, takeDownStory, recluster } from './pipeline.js';
 import { parseProfile, editionFor, rundownFor, feedFor } from './editions.js';
 import { audioFor, ttsUsage, AUDIO_MIME, episodeFor } from './tts.js';
 import { llmEnabled } from './llm.js';
-import { authRequired, signIn, sessionCookie, clearCookie, sessionOf, allowAttempt, clearAttempts, adminEnabled, validAdmin, adminCookie, clearAdminCookie, validAdminSession, deviceId, deviceCookie, feedToken, feedOwner } from './auth.js';
+import { authRequired, signIn, sessionCookie, clearCookie, sessionOf, allowAttempt, clearAttempts, adminEnabled, validAdmin, adminCookie, clearAdminCookie, validAdminSession, deviceId, deviceCookie, feedToken, feedOwner, readerTag } from './auth.js';
 import { dropPublisher } from './pipeline.js';
 import { invalidateEditions } from './editions.js';
 import { correctStory, restoreStory, removedStories, removePublisher, unblockPublisher, libraryStats, listStories, storyDetail, blockedPublishers, correctionsLog } from './library.js';
@@ -22,7 +22,7 @@ import { dataState, dropDataGroup, DATA_SOURCES } from './datadesk.js';
 import { createInvite, revokeInvite, listInvites, noteOpened, inviteName } from './invites.js';
 import { moreFor, moreCount, depthFor, MORE_PAGE, storyFor, heldToday } from './explore.js';
 import { LIBRARY } from './policy.js';
-import { SYNC, readerKey, syncRead, syncMerge, syncStop, syncForget } from './sync.js';
+import { SYNC, readerKey, syncRead, syncMerge, syncStop, syncForget, forgetInactive } from './sync.js';
 import { STORY_ID } from './editions.js';
 import { podcastFeed, podcastEpisode, podcastChapters, podcastAvailable, podcastEnabled, feedQuery } from './podcast.js';
 
@@ -235,7 +235,8 @@ async function handleApi(req, url, res, session) {
     // Everything the app shell needs to know about this deployment, in one small request.
     return json(req, res, 200, { brand: BRAND, topics: ACTIVE_TOPICS, voice: { mode: ttsUsage().mode, label: ttsUsage().label }, writer: llmEnabled() ? 'ai' : 'extractive', signOut: authRequired(), reader: session.invite ? inviteName(session.invite) : null,
       editor: adminEnabled() && !session.invite, // the owner's own sign-in is shown the way to the editor console
-      sync: authRequired() }); // settings can follow a reader across devices only when the server knows who signed in
+      sync: authRequired(), // settings can follow a reader across devices only when the server knows who signed in
+      syncAs: authRequired() ? readerTag(session.invite) : null }); // whose copy that would be, so a device never syncs as someone else
   }
   const image = /^\/api\/image\/([a-f0-9]{24})$/.exec(p);
   if (image) {
@@ -398,10 +399,16 @@ async function handleSync(req, res) {
   const key = readerKey(session);
   if (req.method === 'GET' || req.method === 'HEAD') return json(req, res, 200, syncRead(key));
   if (!sameOrigin(req)) return json(req, res, 403, { error: 'cross-site request refused' });
-  if (req.method === 'DELETE') { syncStop(key); return json(req, res, 200, { on: false }); }
+  if (req.method === 'DELETE') {
+    try { syncStop(key); return json(req, res, 200, { on: false }); }
+    catch (e) { if (e.code === 'STORAGE') return json(req, res, 500, { error: e.message }); throw e; }
+  }
   if (req.method !== 'POST') return send(req, res, 405, { allow: 'GET, POST, DELETE' }, 'Method not allowed');
   let body;
   try { body = JSON.parse(await readBody(req, SYNC.maxBodyBytes)); } catch { return json(req, res, 400, { error: 'bad request' }); }
+  // The body took time to arrive. If the invite was revoked meanwhile, its copy was deleted: this request must not start a new one.
+  const still = sessionOf(req.headers.cookie);
+  if (!still || readerKey(still) !== key) return json(req, res, 401, { error: 'sign in required' });
   try { return json(req, res, 200, syncMerge(key, body)); }
   catch (e) {
     if (e.code === 'FULL') return json(req, res, 507, { error: 'This server cannot keep a copy for another reader.' });
@@ -433,7 +440,8 @@ async function handleAdmin(req, url, res) {
   if (p === '/api/admin/invite' || p === '/api/admin/revoke-invite') {
     try {
       if (p === '/api/admin/invite') return json(req, res, 200, { ok: true, ...createInvite(body.name) });
-      if (!revokeInvite(String(body.id || ''))) return json(req, res, 404, { error: 'no such active invite' });
+      // Already revoked (or never there): make sure nothing of theirs is left all the same, in case an earlier deletion never reached the disk.
+      if (!revokeInvite(String(body.id || ''))) { forgetInactive(); return json(req, res, 404, { error: 'no such active invite' }); }
       syncForget(String(body.id)); // nothing of theirs is kept once their access ends
       return json(req, res, 200, { ok: true });
     } catch (e) {
