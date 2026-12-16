@@ -142,7 +142,7 @@ export const saved = {
     else if (Object.keys(all).length >= SAVED_MAX) { emit('de:saved-full', { max: SAVED_MAX }); return false; } // full: said out loud, nothing dropped to make room
     else all[story.id] = { id: story.id, headline: story.headline, summary: story.summary, topics: story.topics, status: story.status, leadSource: story.leadSource, independentSources: story.independentSources, citations: story.citations.slice(0, CITED_MAX).map((c) => ({ source: c.source, url: c.url })), savedAt: Date.now(),
       // Which text this is, in the server's own time: an editor's removal is checked against it, not against this device's clock.
-      asOf: Number.isFinite(story.updatedAt) ? story.updatedAt : Number.isFinite(story.asOf) ? story.asOf : 0 }; // (saved again from a saved copy: the stamp it already had)
+      asOf: Number.isFinite(story.asOf) ? story.asOf : Number.isFinite(story.updatedAt) ? story.updatedAt : 0 };
     put('de:saved', all);
     emit('de:saved', { id: story.id, saved: !!all[story.id] });
     return !!all[story.id];

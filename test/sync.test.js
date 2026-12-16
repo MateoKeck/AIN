@@ -13,7 +13,7 @@ const { start, server } = await import('../src/server.js');
 const { createInvite, resetInvites, revokeInvite, markInvitesUnread, reloadInvitesFromDisk, invitesLoaded, invitesUnconfirmed, inviteForCode, flushInvites } = await import('../src/invites.js');
 const { resetAttempts, readerTag, serverSecret } = await import('../src/auth.js');
 const crypto = await import('node:crypto');
-const { SYNC, syncMerge, syncRead, syncStats, resetSync, flushSync, reloadSyncFromDisk, pruneSync, syncStop, syncForget, forgetInactive, withdrawSaved, publishedAgain, setSyncWriter, syncSavePending, syncFile } = await import('../src/sync.js');
+const { SYNC, syncMerge, syncRead, syncStats, resetSync, flushSync, reloadSyncFromDisk, pruneSync, syncStop, syncForget, forgetInactive, withdrawSaved, setSyncWriter, syncSavePending, syncFile } = await import('../src/sync.js');
 const http = await import('node:http');
 const { readFileSync, writeFileSync, readdirSync, rmSync, mkdirSync } = await import('node:fs');
 const { join } = await import('node:path');
@@ -131,10 +131,11 @@ test('a story an editor takes down leaves every reader’s saved list, here and 
   for (const who of [dana, omar]) {
     const kept = (await call(who)).body;
     assert.deepEqual(ids(kept), ['ckeep1']);
-    assert.ok(kept.gone[c.id] > 0, 'recorded as removed, so the device drops its own copy');
-    // A device that still holds the story visits: it does not come back.
+    assert.equal(c.id in kept.gone, false, 'not mixed in with the reader’s own removals');
+    // A device that still holds the story visits: it does not come back, and the device is told to drop its copy.
     const visit = (await call(who, 'POST', { since: now, prefs: prefs(), prefsAt: now - 9000, saved: [story(c.id, now - 50000), story('ckeep1', now - 40000)], gone: {} })).body;
     assert.deepEqual(ids(visit), ['ckeep1']);
+    assert.deepEqual(visit.withdrawn, [c.id]);
   }
   assert.doesNotMatch(JSON.stringify(syncRead('owner')), /Harbor/);
 });
@@ -216,90 +217,119 @@ test('a device never starts a copy by itself: with none on the server it is told
 });
 
 test('an editor’s removal holds for a device that was offline, for a copy that never held the story, and against a later save', async () => {
-  // Dana syncs, but her copy does not hold the story. Her phone, offline, does.
+  // Dana syncs, but her copy does not hold the story. Her phone, offline, does: the text as served before it was removed.
+  const old = (savedAt) => story('cgone1', savedAt, { asOf: now - 50000 });
   await call(dana, 'POST', { enable: true, since: now, prefs: prefs(), prefsAt: now - 9000, saved: [story('ckeep1', now - 40000)], gone: {} });
   assert.equal(withdrawSaved(['cgone1'], now - 20000), 0, 'no copy held it');
   // The phone comes back with the removed story, saved before the removal, and then "saved again" after it.
   for (const savedAt of [now - 50000, now - 10]) {
-    const back = (await call(dana, 'POST', { since: now, prefs: prefs(), prefsAt: now - 9000, saved: [story('cgone1', savedAt), story('ckeep1', now - 40000)], gone: {} })).body;
+    const back = (await call(dana, 'POST', { since: now, prefs: prefs(), prefsAt: now - 9000, saved: [old(savedAt), story('ckeep1', now - 40000)], gone: {} })).body;
     assert.deepEqual(ids(back), ['ckeep1'], 'it is not accepted');
-    assert.ok(back.gone.cgone1 >= savedAt, 'and the device is told it is gone, so it drops its own copy');
+    assert.deepEqual(back.withdrawn, ['cgone1'], 'and the device is told it is gone, so it drops its own copy');
+    assert.equal('cgone1' in back.gone, false, 'without touching the reader’s own removals');
   }
   // A reader who starts syncing afterwards cannot bring it in either.
-  const late = (await call(omar, 'POST', { enable: true, since: now, prefs: prefs(), prefsAt: now, saved: [story('cgone1', now - 5)], gone: {} })).body;
+  const late = (await call(omar, 'POST', { enable: true, since: now, prefs: prefs(), prefsAt: now, saved: [old(now - 5)], gone: {} })).body;
   assert.deepEqual(ids(late), []);
-  // A reader's own removal is different: saving it again afterwards keeps it (covered above); and the memory of removals is bounded.
   flushSync(); reloadSyncFromDisk();
-  assert.deepEqual(ids((await call(dana, 'POST', { since: now, prefs: prefs(), prefsAt: now - 9000, saved: [story('cgone1', now - 1)], gone: {} })).body), ['ckeep1'], 'remembered across a restart');
+  assert.deepEqual(ids((await call(dana, 'POST', { since: now, prefs: prefs(), prefsAt: now - 9000, saved: [old(now - 1)], gone: {} })).body), ['ckeep1'], 'remembered across a restart');
   // Time passing does not undo it: a device may stay away for years.
   pruneSync(Date.now() + 5 * 365 * 86400000);
   flushSync(); reloadSyncFromDisk();
   assert.equal(JSON.parse(readFileSync(join(DATA_DIR, 'sync.json'), 'utf8')).withdrawn.cgone1, now - 20000, 'still on record');
-  assert.deepEqual(ids((await call(dana, 'POST', { since: now, prefs: prefs(), prefsAt: now - 9000, saved: [story('cgone1', now - 50000)], gone: {} })).body), ['ckeep1']);
+  assert.deepEqual(ids((await call(dana, 'POST', { since: now, prefs: prefs(), prefsAt: now - 9000, saved: [old(now - 50000)], gone: {} })).body), ['ckeep1']);
 });
 
-test('an editor’s removal does not depend on the device’s clock: the answer names the story, whatever time it carries', async () => {
+test('an editor’s removal does not depend on the device’s clock: what counts is the server’s stamp on the text', async () => {
   await call(dana, 'POST', { enable: true, since: now, prefs: prefs(), prefsAt: now, saved: [story('ckeep1', now - 40000)], gone: {} });
-  withdrawSaved(['cfast1', 'cfast2'], now - 20000);
+  withdrawSaved(['cfast1', 'cfast2', 'cslow1'], now - 20000);
   // A phone whose clock runs a day fast says it saved both tomorrow. One it sends, one it only names.
-  const ahead = now + 86400000;
-  const back = (await call(dana, 'POST', { since: now, prefs: prefs(), prefsAt: now, saved: [story('cfast1', ahead), story('ckeep1', now - 40000)], held: [['cfast2', ahead], ['cother1', ahead]], gone: {} })).body;
+  // Both are the text as served before the removal.
+  const ahead = now + 86400000, stale = now - 60000;
+  const back = (await call(dana, 'POST', { since: now, prefs: prefs(), prefsAt: now, saved: [story('cfast1', ahead, { asOf: stale }), story('ckeep1', now - 40000)], held: [['cfast2', stale], ['cother1', stale]], gone: {} })).body;
   assert.deepEqual([...back.withdrawn].sort(), ['cfast1', 'cfast2'], 'named outright, apart from the reader’s own removals');
   assert.deepEqual(ids(back), ['ckeep1']);
   assert.equal('withdrawn' in (await call(dana, 'POST', { since: now, prefs: prefs(), prefsAt: now, saved: [story('ckeep1', now - 40000)], gone: {} })).body, false, 'nothing to name when nothing was removed');
-  // The page applies that list without looking at its own timestamps.
+  // The other way round: the story is published again, and a phone whose clock runs a day slow
+  // saves the new text. By its own clock that was before the removal. It is kept all the same.
+  const slow = (await call(dana, 'POST', { since: now, prefs: prefs(), prefsAt: now, saved: [story('cslow1', now - 86400000, { asOf: now - 500 }), story('ckeep1', now - 40000)], gone: {} })).body;
+  assert.deepEqual(ids(slow).sort(), ['ckeep1', 'cslow1']);
+  assert.equal('withdrawn' in slow, false);
+  assert.deepEqual(ids((await call(dana, 'GET')).body).sort(), ['ckeep1', 'cslow1'], 'and it stays');
+  // The page applies the list without looking at its own timestamps.
   const store = readFileSync(new URL('../public/store.js', import.meta.url), 'utf8');
   assert.match(store, /!all\[id\] && !down\.has\(id\) && !\(gone\[id\] >= s\.savedAt\)/);
 });
 
-test('a story that is published again can be saved again, but the copy saved before its removal stays gone', async () => {
-  await call(dana, 'POST', { enable: true, since: now, prefs: prefs(), prefsAt: now, saved: [story('cback1', now - 60000)], gone: {} });
-  withdrawSaved(['cback1'], now - 30000);
+test('a story that is published again can be saved again, but the copy of the text that was taken down stays gone', async () => {
+  const T = now - 30000; // when the editor removed it
+  const oldText = (savedAt = now - 60000) => story('cback1', savedAt, { asOf: now - 60000 });
+  const newText = (savedAt = now - 1000) => story('cback1', savedAt, { asOf: now - 2000, headline: 'The story as published again' });
+  await call(dana, 'POST', { enable: true, since: now, prefs: prefs(), prefsAt: now, saved: [oldText()], gone: {} });
+  assert.equal(withdrawSaved(['cback1'], T), 1);
   assert.deepEqual(ids((await call(dana, 'GET')).body), []);
-  // An editor restores it (or it was rewritten without a removed publisher): the newsroom publishes it again.
-  assert.equal(publishedAgain(['cback1', 'cnever1']), 1);
-  assert.equal(publishedAgain(['cback1']), 0, 'once');
-  // Saved afresh, from the story as it stands now: kept.
-  const fresh = (await call(dana, 'POST', { since: now, prefs: prefs(), prefsAt: now, saved: [story('cback1', now - 1000)], gone: {} })).body;
+  // It is published again (restored, or rewritten without a removed publisher). Saved afresh: kept.
+  const fresh = (await call(dana, 'POST', { since: now, prefs: prefs(), prefsAt: now, saved: [newText()], gone: {} })).body;
   assert.deepEqual(ids(fresh), ['cback1']);
   assert.equal('withdrawn' in fresh, false);
-  // Omar's phone was offline all along and still has the text that was taken down.
-  const stale = (await call(omar, 'POST', { enable: true, since: now, prefs: prefs(), prefsAt: now, saved: [story('cback1', now - 60000)], gone: {} })).body;
-  assert.deepEqual(ids(stale), [], 'the old copy is not accepted');
-  assert.deepEqual(stale.withdrawn, ['cback1'], 'and the phone is told to drop it');
-  // Its clock does not come into it. A phone running a day fast claims it saved the old text tomorrow:
-  // what counts is the server's own stamp on that text, which is from before the removal.
-  const fast = (await call(omar, 'POST', { since: now, prefs: prefs(), prefsAt: now, saved: [story('cback1', now + 86400000, { asOf: now - 60000 })], gone: {} })).body;
-  assert.deepEqual(ids(fast), []);
-  assert.deepEqual(fast.withdrawn, ['cback1']);
+  // Dana's other phone was offline all along and still has the text that was taken down. It is
+  // refused, the new text in her copy is untouched, and the phone takes the new text.
+  for (const offered of [{ saved: [oldText()] }, { saved: [oldText(now + 86400000)] }, { saved: [], held: [['cback1', now - 60000]] }]) {
+    const stale = (await call(dana, 'POST', { since: now, prefs: prefs(), prefsAt: now, gone: {}, ...offered })).body;
+    assert.deepEqual(stale.saved.map((e) => [e.id, e.headline, e.asOf]), [['cback1', 'The story as published again', now - 2000]], 'the new text is still there');
+    assert.equal('withdrawn' in stale, false, 'the story is not named as removed: the phone replaces its copy with the one it is given');
+    assert.equal('cback1' in stale.gone, false);
+  }
+  // Omar never had the new text. His phone's old copy is refused and he is told to drop it.
+  const omars = (await call(omar, 'POST', { enable: true, since: now, prefs: prefs(), prefsAt: now, saved: [oldText()], gone: {} })).body;
+  assert.deepEqual(ids(omars), []);
+  assert.deepEqual(omars.withdrawn, ['cback1']);
   // A copy with no stamp at all cannot be shown to be the new text: refused too.
-  const bare = story('cback1', now - 10); delete bare.asOf;
+  const bare = oldText(now - 10); delete bare.asOf;
   assert.deepEqual((await call(omar, 'POST', { since: now, prefs: prefs(), prefsAt: now, saved: [bare], gone: {} })).body.withdrawn, ['cback1']);
-  // The same when the phone only names it.
+  // When a phone only names it, the stamp decides in the same way.
   assert.deepEqual((await call(omar, 'POST', { since: now, prefs: prefs(), prefsAt: now, saved: [], held: [['cback1', now - 60000]], gone: {} })).body.withdrawn, ['cback1']);
-  assert.equal('withdrawn' in (await call(omar, 'POST', { since: now, prefs: prefs(), prefsAt: now, saved: [], held: [['cback1', now - 500]], gone: {} })).body, false);
-  // Removed a second time, it is down again for everyone, the fresh save included.
+  assert.equal('withdrawn' in (await call(omar, 'POST', { since: now, prefs: prefs(), prefsAt: now, saved: [], held: [['cback1', now - 2000]], gone: {} })).body, false);
+  // Removed a second time, it is down again for everyone, the new text included.
   withdrawSaved(['cback1'], now - 100);
   assert.deepEqual(ids((await call(dana, 'GET')).body), []);
   flushSync(); reloadSyncFromDisk();
-  const file = JSON.parse(readFileSync(join(DATA_DIR, 'sync.json'), 'utf8'));
-  assert.equal(file.withdrawn.cback1, now - 100);
-  assert.equal(file.before.cback1, now - 30000, 'both facts survive a restart');
+  assert.equal(JSON.parse(readFileSync(join(DATA_DIR, 'sync.json'), 'utf8')).withdrawn.cback1, now - 100, 'the latest removal is what is remembered');
 });
 
-test('the newsroom tells the sync store what it publishes: a restored story is saveable again', async () => {
+test('two copies of one story: the newer text is kept, whichever device saved last', () => {
+  resetSync();
+  const a = story('ctwo01', now - 9000, { asOf: now - 9000, headline: 'First text' });
+  const b = story('ctwo01', now - 5000, { asOf: now - 6000, headline: 'Updated text' });
+  syncMerge('owner', { enable: true, since: now, prefs: prefs(), prefsAt: now, saved: [b] }, now);
+  // Another device re-saves its older text later, by its own clock.
+  const out = syncMerge('owner', { since: now, prefs: prefs(), prefsAt: now, saved: [{ ...a, savedAt: now - 100 }] }, now + 1);
+  assert.deepEqual(out.saved.map((e) => [e.headline, e.asOf, e.savedAt]), [['Updated text', now - 6000, now - 100]], 'the newer text, counted as saved when it was last saved');
+  // The reader's own removal still goes by when it was saved.
+  assert.deepEqual(ids(syncMerge('owner', { since: now, prefs: prefs(), prefsAt: now, saved: [], gone: { ctwo01: now - 50 } }, now + 2)), []);
+});
+
+test('a story an editor restores is served with a newer stamp than its removal, so it can be saved again', async () => {
   const { removeStory, restoreStory } = await import('../src/library.js');
   const { recluster } = await import('../src/pipeline.js');
-  const live = getState().assessed.find((c) => c.status !== 'excluded');
+  const served = async (id) => (await (await fetch(`${base}/api/story?id=${id}`, { headers: { cookie: dana } })).json());
+  const live = getState().assessed.find((c) => c.status !== 'excluded' && c.status !== 'developing') || getState().assessed.find((c) => c.status !== 'excluded');
+  const before = await served(live.id);
+  assert.ok(before.asOf > 0 && before.asOf === before.updatedAt, 'every story says when its text was written here');
+  await call(dana, 'POST', { enable: true, since: now, prefs: prefs(), prefsAt: now, saved: [], gone: {} });
+  await new Promise((r) => setTimeout(r, 5));
   removeStory(live.id, { urls: live.articles.map((a) => a.url), exists: true });
   recluster();
-  await call(dana, 'POST', { enable: true, since: now, prefs: prefs(), prefsAt: now, saved: [], gone: {} });
-  assert.deepEqual((await call(dana, 'POST', { since: now, prefs: prefs(), prefsAt: now, saved: [story(live.id, Date.now())], gone: {} })).body.withdrawn, [live.id], 'down: not saveable');
+  const copy = (s) => story(live.id, Date.now(), { asOf: s.asOf, headline: s.headline });
+  assert.deepEqual((await call(dana, 'POST', { since: now, prefs: prefs(), prefsAt: now, saved: [copy(before)], gone: {} })).body.withdrawn, [live.id], 'down: the copy a device has is refused');
+  await new Promise((r) => setTimeout(r, 5));
   assert.ok(restoreStory(live.id));
   recluster();
   assert.ok(getState().assessed.some((c) => c.id === live.id), 'published again');
-  await new Promise((r) => setTimeout(r, 5));
-  assert.deepEqual(ids((await call(dana, 'POST', { since: now, prefs: prefs(), prefsAt: now, saved: [story(live.id, Date.now())], gone: {} })).body), [live.id], 'and saveable again');
+  const after = await served(live.id);
+  assert.ok(after.asOf > before.asOf, 'the text was written again');
+  assert.deepEqual(ids((await call(dana, 'POST', { since: now, prefs: prefs(), prefsAt: now, saved: [copy(after)], gone: {} })).body), [live.id], 'saveable again');
+  assert.deepEqual((await call(omar, 'POST', { enable: true, since: now, prefs: prefs(), prefsAt: now, saved: [copy(before)], gone: {} })).body.withdrawn, [live.id], 'the old text still is not');
 });
 
 test('beyond the number of removals kept one by one, a story saved that long ago is left on the device rather than taken', () => {
@@ -635,14 +665,14 @@ test('stories a device has but does not upload: every one not carried is named, 
   // An editor removes one from the unmerged tail and one the device only names.
   withdrawSaved([many[3].id, 'cheld1'], now);
   const next = syncMerge(key, { since: now, prefs: prefs(), prefsAt: now, saved: newestFirst, held: [['cheld1', now - 1000], ['cheld2', now - 1000], ['not an id', now], 7, 'cheld1'], gone: {} }, now + 1);
-  assert.ok(next.gone[many[3].id] && next.gone.cheld1, 'both come back as removed');
+  assert.deepEqual([...next.withdrawn].sort(), ['cheld1', many[3].id].sort(), 'both come back as removed');
   assert.ok(!next.over.includes(many[3].id), 'removed, so not "kept on the device"');
-  assert.equal('cheld2' in next.gone, false, 'a story that was not removed is left alone');
+  assert.ok(!next.withdrawn.includes('cheld2'), 'a story that was not removed is left alone');
   assert.equal(next.saved.length, SYNC.maxSaved, 'naming a story does not put it in the copy');
   // The list of names is bounded like everything else.
   const lots = Array.from({ length: SYNC.maxHeld + 5 }, (_, i) => ['cz' + String(i).padStart(5, '0'), now - 1000]);
   withdrawSaved([lots.at(-1)[0]], now);
-  assert.equal(lots.at(-1)[0] in syncMerge(key, { since: now, prefs: prefs(), prefsAt: now, saved: [], held: lots, gone: {} }, now + 2).gone, false);
+  assert.equal('withdrawn' in syncMerge(key, { since: now, prefs: prefs(), prefsAt: now, saved: [], held: lots, gone: {} }, now + 2), false);
 });
 
 test('there is room for a fixed number of readers, and the answer says so', () => {

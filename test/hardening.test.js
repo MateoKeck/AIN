@@ -487,6 +487,13 @@ test('yields: last year\'s file stands in only at the turn of the year, and stal
     const early = await refreshData({ force: true, now: jan });
     assert.deepEqual(early.map((x) => x.id), ['d-markets']);
     assert.equal(treasury().ok, true);
+    // The figures are last week's, and say so; the story itself is stamped with when it was put
+    // together here. Built again a day later from the same figures, it carries the later stamp:
+    // that is what lets a data story an editor took down be saved again once it is back.
+    assert.ok(early[0].updatedAt < jan && early[0].asOf === jan);
+    const next = await refreshData({ force: true, now: jan + 86400000 });
+    assert.equal(next[0].updatedAt, early[0].updatedAt);
+    assert.equal(next[0].asOf, jan + 86400000);
 
     // The file downloads, but its newest row is weeks old: an outage, not today's figures.
     setDataStories([]);
