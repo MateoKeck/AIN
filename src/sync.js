@@ -137,6 +137,7 @@ function cleanPrefs(p) {
   const out = {};
   if (Array.isArray(p.topics)) out.topics = [...new Set(p.topics.filter((t) => typeof t === 'string' && WORD.test(t)))].slice(0, 24);
   if (Array.isArray(p.interests)) out.interests = [...new Set(p.interests.filter((t) => typeof t === 'string').map((t) => t.trim().slice(0, 40)).filter((t) => t.length >= 3))].slice(0, 12);
+  if (Array.isArray(p.mutes)) out.mutes = [...new Set(p.mutes.filter((t) => typeof t === 'string').map((t) => t.trim().slice(0, 40)).filter((t) => t.length >= 3))].slice(0, 12);
   if (typeof p.described === 'string') out.described = p.described.slice(0, 600);
   for (const k of ['general', 'visual', 'length']) if (typeof p[k] === 'string' && WORD.test(p[k])) out[k] = p[k];
   if (Number.isInteger(p.count) && p.count >= 5 && p.count <= 20) out.count = p.count;

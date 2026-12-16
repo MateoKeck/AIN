@@ -7,7 +7,7 @@ const emit = (name, detail) => window.dispatchEvent(new CustomEvent(name, { deta
 export const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
 
 // ---- Preferences -----------------------------------------------------------
-const PREF_DEFAULTS = { topics: null, interests: [], described: '', general: 'balanced', count: 12, visual: 'balanced', autoplay: false, length: 'standard', skipSeen: true, speed: 1, theme: 'auto', onboarded: false };
+const PREF_DEFAULTS = { topics: null, interests: [], mutes: [], described: '', general: 'balanced', count: 12, visual: 'balanced', autoplay: false, length: 'standard', skipSeen: true, speed: 1, theme: 'auto', onboarded: false };
 export const prefs = {
   get() {
     const p = { ...PREF_DEFAULTS, ...get('de:prefs', {}) };
@@ -35,13 +35,14 @@ export const prefs = {
   /** The part of the profile the server uses to build the edition, rundown and feed. */
   query(p = this.get(), extra = {}) {
     const q = new URLSearchParams({ topics: (p.topics || []).join(','), interests: (p.interests || []).join(','), general: p.general, ...extra });
+    if (p.mutes?.length) q.set('mute', p.mutes.join(',')); // subjects the reader asked to see fewer stories about
     return q.toString();
   },
 };
 
 // ---- Sync across devices (opt-in; see sync.js) ------------------------------
 // The settings that follow a reader to their other devices. The colour theme stays per device.
-export const CARRIED = ['topics', 'interests', 'described', 'general', 'count', 'visual', 'autoplay', 'length', 'skipSeen', 'speed', 'onboarded'];
+export const CARRIED = ['topics', 'interests', 'mutes', 'described', 'general', 'count', 'visual', 'autoplay', 'length', 'skipSeen', 'speed', 'onboarded'];
 export const carried = (p) => Object.fromEntries(CARRIED.map((k) => [k, p[k]]));
 // on: this device takes part. who: the tag of the reader who switched it on here (the browser's
 // storage outlives a sign-in, so "on" alone would let the next person to sign in sync as the
@@ -168,6 +169,35 @@ export const saved = {
     put('de:saved', all);
     for (const id of changed) emit('de:saved', { id, saved: !!all[id], synced: true });
     return changed.length;
+  },
+};
+
+/**
+ * What Settings keeps of the two lists a reader types: at most `max` of each. A subject in both
+ * is followed, since asking for more of something outranks asking for less. That is judged by
+ * the interests that are kept, not by everything typed: an interest beyond the limit is not
+ * followed, so it must not cancel its mute either.
+ */
+export function typedSubjects(interestsText, mutesText, max = 12) {
+  const same = (a, b) => a.trim().toLowerCase() === b.trim().toLowerCase();
+  const interests = String(interestsText || '').split(',').map((s) => s.trim()).filter(Boolean).slice(0, max);
+  const mutes = String(mutesText || '').split(',').map((s) => s.trim().toLowerCase()).filter((m) => m && !interests.some((i) => same(i, m))).slice(0, max);
+  return { interests, mutes };
+}
+
+// ---- Visits: when the reader was last here, for "since you were last here" ----
+const SAME_VISIT_MS = 30 * 60 * 1000; // coming back within half an hour is the same visit
+export const visits = {
+  /** Call once when the app opens. Returns when the previous visit was, or 0 if there was none. */
+  open(now = Date.now()) {
+    const v = get('de:visit', { at: 0, last: 0 });
+    // A stored time ahead of the clock (the clock was changed) is not "just now" for ever: it is
+    // dropped, and this visit starts the count again.
+    if (v.at > now) v.last = 0;
+    else if (now - v.at > SAME_VISIT_MS) v.last = v.at;
+    v.at = now;
+    put('de:visit', v);
+    return v.last || 0;
   },
 };
 

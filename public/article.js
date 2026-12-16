@@ -82,11 +82,18 @@ function depthEl(d, s) {
 
 /** "More like this": today's closest stories, and the subjects this one can be followed by. */
 function relatedEl(d, ctx) {
-  const chip = (name) => {
-    const b = h('button', { type: 'button', class: 'chip', 'aria-pressed': String(ctx.following(name)) }, name);
-    b.addEventListener('click', () => b.setAttribute('aria-pressed', String(ctx.follow(name, b.getAttribute('aria-pressed') !== 'true'))));
+  // One row of chips to follow, one to see less. Choosing one for a subject clears the other.
+  const repaint = () => {
+    follows.forEach((b) => b.setAttribute('aria-pressed', String(ctx.following(b.textContent))));
+    mutes.forEach((b) => b.setAttribute('aria-pressed', String(ctx.muting(b.textContent))));
+  };
+  const chip = (name, isOn, set) => {
+    const b = h('button', { type: 'button', class: 'chip', 'aria-pressed': String(isOn(name)) }, name);
+    b.addEventListener('click', () => { set(name, b.getAttribute('aria-pressed') !== 'true'); repaint(); });
     return b;
   };
+  const follows = d.subjects.map((name) => chip(name, ctx.following, ctx.follow));
+  const mutes = d.subjects.map((name) => chip(name, ctx.muting, ctx.mute));
   return [
     h('h2', {}, 'More like this'),
     d.related.length
@@ -100,8 +107,10 @@ function relatedEl(d, ctx) {
       : h('p', { class: 'muted' }, 'Nothing else in today’s newsroom is close to this story.'),
     d.subjects.length ? [
       h('h3', {}, 'Follow a subject from this story'),
-      h('div', { class: 'chips' }, d.subjects.map(chip)),
-      h('p', { class: 'why-note' }, 'Stories about a subject you follow get their own section in your edition. This is the only thing that changes what you see: what you open or linger on is never used. You can stop following in Preferences.'),
+      h('div', { class: 'chips' }, follows),
+      h('h3', {}, 'Or see fewer stories about'),
+      h('div', { class: 'chips' }, mutes),
+      h('p', { class: 'why-note' }, 'Stories about a subject you follow get their own section in your edition; stories about one you want less of are left out of your sections, though the day’s top stories still appear. These choices are the only thing that changes what you see: what you open or linger on is never used. You can change them in Preferences.'),
     ] : null,
   ];
 }

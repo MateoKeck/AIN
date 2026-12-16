@@ -75,6 +75,12 @@ the briefing length, the spoken intro, a "why this is in your edition" line, and
 the reader already covered are left out of Listen, Watch and Scroll. It never changes the facts
 or wording of a story: two readers who both get a story get identical text.
 
+A reader can also name subjects to see less of (`mute` in the profile). `select` in
+`src/verify.js` holds matching stories out of For You and the topic sections, and counts them
+(`held`) so the edition can say so. It does not apply to the front page or to Developing, which
+are the same for everyone, and held stories are listed last under Continue reading with the
+reason. Like interests, mutes are the reader's own typed or tapped choices; nothing is inferred.
+
 The only per-reader generation is the intro audio (one short clip). Everything else a reader
 receives is either shared or computed for free.
 

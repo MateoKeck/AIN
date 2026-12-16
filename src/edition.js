@@ -144,6 +144,7 @@ function whyFor(c) {
   // Beyond the edition, asked for by the reader ("Continue reading", "More like this").
   if (c.placement === 'more-interest') return `Not in your edition, but it matches an interest you told us about: ${c.matched.join(', ')}.`;
   if (c.placement === 'more-topic') return `More from a topic you follow${TOPIC_LABELS[c.moreTopic] ? ': ' + TOPIC_LABELS[c.moreTopic] : ''}. It ranked below the stories in your edition.`;
+  if (c.placement === 'more-muted') return `You asked to see fewer stories about: ${c.muted.join(', ')}. It is listed last, because you asked to see the rest of today’s stories.`;
   if (c.placement === 'more') return 'Outside the topics you follow. You asked to see more of today’s stories.';
   if (c.placement === 'lookup') return 'You opened this story yourself. It is not part of your edition.';
   if (c.placement === 'related') return 'Similar to a story you were reading: it names the same people or organizations, or covers the same field.';

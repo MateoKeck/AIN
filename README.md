@@ -75,6 +75,18 @@ The edition is a finite briefing, and it stays one. Going further is always the 
   the names in it (an organization, a person, a place) to follow. Nothing is followed unless the
   reader chooses it; reading a story never changes tomorrow's edition.
 
+### More of this, less of that
+
+On any story, "More like this" offers the names in it. A reader can follow one (matching stories
+get their own section) or ask to see fewer stories about it. "Fewer" holds matching stories out of
+their sections, the briefing and Scroll, never off the front page: the day's top stories reach
+everyone. The edition says how many stories were held back and why, and they stay reachable under
+Continue reading. Both lists are in Settings. What a reader opens or lingers on is never used.
+
+Under the masthead, "Since you were last here" says how many stories are new, updated or
+corrected since the previous visit. It is worked out on the device. Offline, the app says it is
+showing the edition saved on the device, and brings the live one back when the connection returns.
+
 ### The same on every device
 
 In Settings, "Keep my settings and saved stories the same on all my devices" is off until a

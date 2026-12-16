@@ -555,3 +555,10 @@ body.stale[data-tab='scroll'] .banner { height: 32px; padding-block: 0; line-hei
 
 /* ---- Settings: sync across devices ---- */
 .check-note { margin: 4px 0 0 26px; font: 12px/1.45 var(--sans); color: var(--muted); }
+
+/* ---- Stories held back at the reader's request ---- */
+.end-held { margin: 6px 0 0; font: 13px/1.45 var(--sans); color: var(--muted); }
+.end-held .text-btn { padding: 0 2px; }
+
+/* ---- Since you were last here ---- */
+.since { margin: 8px 0 0; font: 13px/1.4 var(--sans); color: var(--muted); text-align: center; }

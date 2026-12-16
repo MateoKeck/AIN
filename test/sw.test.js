@@ -74,10 +74,12 @@ test('a missing script or picture is an error offline, never the app’s HTML in
 test('offline, the last episode is found whatever has been read since', async () => {
   let online = true;
   const sw = await boot((url) => (online ? ok({ from: url }) : offline()));
-  await sw.request('/api/rundown?topics=world,tech&length=standard&skip=c1,c2');
+  const live = await sw.request('/api/rundown?topics=world,tech&length=standard&skip=c1,c2');
+  assert.equal(live.headers.get('x-aina-saved'), null, 'a live answer is not marked');
   online = false;
   const hit = await sw.request('/api/rundown?length=standard&topics=world,tech&skip=c1,c2,c3,c4');
   assert.equal(hit.status, 200, 'same preferences, different "already covered" list and parameter order');
+  assert.equal(hit.headers.get('x-aina-saved'), '1', 'and it says it came from the copy on this device');
   assert.match((await hit.json()).from, /skip=c1,c2$/);
   const miss = await sw.request('/api/rundown?topics=science&length=standard');
   assert.equal(miss.status, 503, 'different preferences are a different episode');

@@ -38,7 +38,10 @@ export function parseProfile(params) {
   const valid = new Set(ACTIVE_TOPICS.map((t) => t.id));
   let topics = [...new Set((params.get('topics') || '').split(','))].filter((t) => valid.has(t));
   if (!topics.length) topics = ACTIVE_TOPICS.slice(0, 3).map((t) => t.id);
-  const interests = [...new Set((params.get('interests') || '').split(',').map((s) => s.trim().toLowerCase().replace(/[^\p{L}\p{N} '&-]/gu, '')).filter((s) => s.length >= 3 && s.length <= 40))].slice(0, 12);
+  const terms = (name) => [...new Set((params.get(name) || '').split(',').map((s) => s.trim().toLowerCase().replace(/[^\p{L}\p{N} '&-]/gu, '')).filter((s) => s.length >= 3 && s.length <= 40))].slice(0, 12);
+  const interests = terms('interests');
+  // Subjects the reader asked to see fewer stories about. Something they also follow is followed.
+  const mute = terms('mute').filter((t) => !interests.includes(t));
   // Object.hasOwn, not a plain lookup: "constructor" and "toString" exist on every object.
   const general = Object.hasOwn(GENERAL, params.get('general') || '') ? params.get('general') : 'balanced';
   const visual = VISUAL_PREFS.includes(params.get('visual')) ? params.get('visual') : 'balanced';
@@ -46,7 +49,7 @@ export function parseProfile(params) {
   const skip = [...new Set((params.get('skip') || '').split(',').filter((id) => STORY_ID.test(id)))].slice(0, 80).sort();
   const tz = (params.get('tz') || '').slice(0, 64);
   const data = params.get('data') !== '0'; // the daily data briefing (markets, earthquakes); on unless switched off
-  return { topics, interests, general, visual, length, skip, count: clampCount(params.get('count')), tz, data };
+  return { topics, interests, mute, general, visual, length, skip, count: clampCount(params.get('count')), tz, data };
 }
 
 /** uid: anonymous device id, used only to count active readers for cost reporting. */
@@ -56,12 +59,16 @@ export async function editionFor(profile, { uid } = {}) {
   const s0 = getState();
   if (!s0.updatedAt && (!s0.lastAttemptAt || s0.refreshing)) await refresh();
   const s = getState();
-  const key = `e:${s.updatedAt}:${s.rev}:${dataState().updatedAt}:${s.stale}:${profile.topics.join(',')}:${profile.interests.join(',')}:${profile.general}:${profile.data}`;
-  const edition = await memo('edition', key, () => buildEdition(
-    select(s.assessed, { topics: profile.topics, interests: profile.interests, frontPage: GENERAL[profile.general] }),
-    { id: crypto.createHash('sha256').update(key).digest('hex').slice(0, 16), generatedAt: s.updatedAt || Date.now(), stale: s.stale, notice: s.assessed.length ? null : emptyReason(), topics: profile.topics, interests: profile.interests,
-      data: profile.data ? dataFor(profile.topics) : [] },
-  ));
+  const mute = profile.mute || [];
+  const key = `e:${s.updatedAt}:${s.rev}:${dataState().updatedAt}:${s.stale}:${profile.topics.join(',')}:${profile.interests.join(',')}:${profile.general}:${profile.data}:${mute.join(',')}`;
+  const edition = await memo('edition', key, () => {
+    const picked = select(s.assessed, { topics: profile.topics, interests: profile.interests, mute, frontPage: GENERAL[profile.general] });
+    return buildEdition(picked,
+      { id: crypto.createHash('sha256').update(key).digest('hex').slice(0, 16), generatedAt: s.updatedAt || Date.now(), stale: s.stale, notice: s.assessed.length ? null : emptyReason(), topics: profile.topics, interests: profile.interests,
+        // What the reader asked to see less of, and how many stories that held out of this edition.
+        mute, held: picked.held,
+        data: profile.data ? dataFor(profile.topics) : [] });
+  });
   if (uid !== undefined) { // a reader actually received this edition
     const ids = storiesOf(edition).map((x) => x.id);
     meter.edition({ uid, stories: ids.length });

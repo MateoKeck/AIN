@@ -37,7 +37,11 @@ export async function api(path, opts) {
   const res = await fetch(path, opts);
   if (res.status === 401) { location.href = '/login'; throw new Error('sign in required'); }
   if (!res.ok) throw new Error(String(res.status));
-  return res.json();
+  const data = await res.json();
+  // The offline worker answered from the copy kept on this device (see sw.js). Marked without
+  // becoming part of the data itself.
+  if (res.headers.get('x-aina-saved') && data && typeof data === 'object') Object.defineProperty(data, 'savedCopy', { value: true });
+  return data;
 }
 
 // Icons are fixed strings from this file only (never story text).
