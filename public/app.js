@@ -142,7 +142,10 @@ function paintSince(edition) {
   const parts = [n(fresh.length, 'new story', 'new stories'), n(updated.length, 'updated', 'updated'), n(corrected.length, 'corrected', 'corrected')].filter(Boolean);
   const when = new Date(last);
   const sameDay = when.toDateString() === new Date().toDateString();
-  const at = sameDay ? when.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' }) : when.toLocaleDateString(undefined, { weekday: 'long' }) + ', ' + when.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+  const time = when.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+  // Today: the time. This past week: the weekday. Longer ago a weekday would be ambiguous, so the date.
+  const recent = Date.now() - last < 6 * 86400000;
+  const at = sameDay ? time : `${when.toLocaleDateString(undefined, recent ? { weekday: 'long' } : { day: 'numeric', month: 'long' })}, ${time}`;
   el.textContent = parts.length ? `Since you were last here (${at}): ${parts.join(', ')}.` : `Nothing in your edition has changed since you were last here (${at}).`;
   el.hidden = false;
 }

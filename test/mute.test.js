@@ -81,3 +81,44 @@ test('a story matching both an interest and a muted subject is held back', async
   assert.ok(!all(e).some(about(/Orbit Labs/)));
   assert.equal(e.held, 1);
 });
+
+test('"left out" counts only stories that would have been on the page, and the section is filled from what remains', async () => {
+  const { select } = await import('../src/verify.js');
+  // Ten single-source tech stories from ten outlets, most important first. A section shows five.
+  const tech = Array.from({ length: 10 }, (_, i) => ({
+    id: 'ct' + i, status: 'developing', isMajor: false, importance: 100 - i, independent: 1,
+    topics: [{ topic: 'tech' }],
+    articles: [{ title: `Chipmaker report ${i}${i === 1 ? ' on Orbit Labs' : ''}${i >= 7 ? ' about celebrity news' : ''}`, summary: '', tier: 2, sourceId: 'outlet' + i, publishedAt: now - i }],
+  }));
+  const opts = { topics: ['tech'], max: 5, frontPage: 0, developing: 0 };
+  const shown = (sel) => sel.sections.flatMap((s) => s.stories).map((c) => c.id);
+  const plain = select(tech, opts);
+  assert.deepEqual(shown(plain), ['ct0', 'ct1', 'ct2', 'ct3', 'ct4']);
+  assert.equal(plain.held, 0);
+
+  // Muting a subject whose stories were too far down to be shown costs the reader nothing, and says so.
+  const far = select(tech, { ...opts, mute: ['celebrity news'] });
+  assert.deepEqual(shown(far), shown(plain));
+  assert.equal(far.held, 0, 'three stories match, none of them would have been shown');
+
+  // Muting one that was on the page leaves it out, counts it once, and the next story takes its place.
+  const near = select(tech, { ...opts, mute: ['orbit labs', 'celebrity news'] });
+  assert.deepEqual(shown(near), ['ct0', 'ct2', 'ct3', 'ct4', 'ct5']);
+  assert.equal(near.held, 1);
+  assert.ok(near.sections.every((s) => s.stories.every((c) => c.placement === s.topic)));
+});
+
+test('the last visit is remembered per device, and a clock that went backwards does not freeze it', async () => {
+  const m = new Map();
+  globalThis.localStorage = { getItem: (k) => (m.has(k) ? m.get(k) : null), setItem: (k, v) => { m.set(k, String(v)); } };
+  globalThis.window = new EventTarget();
+  const { visits } = await import('../public/store.js');
+  const t = Date.UTC(2026, 11, 16, 9);
+  assert.equal(visits.open(t), 0, 'first visit: nothing to compare with');
+  assert.equal(visits.open(t + 10 * 60000), 0, 'ten minutes later is the same visit');
+  assert.equal(visits.open(t + 3 * 3600000), t + 10 * 60000, 'hours later: since the previous visit');
+  assert.equal(visits.open(t + 3 * 3600000 + 60000), t + 10 * 60000, 'a reload keeps the same answer');
+  // The clock is set back a day: the stored time is now in the future.
+  assert.equal(visits.open(t - 86400000), 0, 'no claim is made about a visit that has not happened yet');
+  assert.equal(visits.open(t - 86400000 + 3600000), t - 86400000, 'and the count starts again from here');
+});
