@@ -15,7 +15,7 @@ const { resetAttempts, readerTag, serverSecret } = await import('../src/auth.js'
 const crypto = await import('node:crypto');
 const { SYNC, syncMerge, syncRead, syncStats, resetSync, flushSync, reloadSyncFromDisk, pruneSync, syncStop, syncForget, forgetInactive, withdrawSaved, publishedAgain, setSyncWriter, syncSavePending, syncFile } = await import('../src/sync.js');
 const http = await import('node:http');
-const { readFileSync, writeFileSync, readdirSync, rmSync } = await import('node:fs');
+const { readFileSync, writeFileSync, readdirSync, rmSync, mkdirSync } = await import('node:fs');
 const { join } = await import('node:path');
 const { DATA_DIR } = await import('../src/paths.js');
 const { sampleArticles } = await import('./fixtures/stories.js');
@@ -565,6 +565,50 @@ test('a list recovered from a damaged invite file stays unconfirmed across resta
     assert.equal('unconfirmed' in (await admin('/api/admin/invites', 'GET')).body, false);
     assert.deepEqual((await admin('/api/admin/invites-confirm')).body, { ok: true, confirmed: false, forgotten: 0 }, 'nothing to confirm the second time');
   } finally { console.warn = warn; for (const f of kept()) rmSync(join(DATA_DIR, f)); rmSync(file, { force: true }); resetInvites(); }
+});
+
+test('an invite file that cannot be read is never written over, and is used again as soon as it can be', async () => {
+  const file = join(DATA_DIR, 'invites.json');
+  const warn = console.warn;
+  console.warn = () => {};
+  try {
+    const eve = createInvite('Eve');
+    flushInvites();
+    const good = readFileSync(file, 'utf8');
+    syncMerge(eve.invite.id, { enable: true, since: now, prefs: prefs(), prefsAt: now, saved: [] }, now);
+    // The file cannot be read (here: a folder sits where it should be; on a real disk, an I/O error).
+    rmSync(file);
+    mkdirSync(file);
+    reloadInvitesFromDisk();
+    assert.equal(invitesLoaded(), false);
+    assert.equal(invitesUnconfirmed(), false, 'not a damaged list: an unread one');
+    assert.throws(() => createInvite('Fay'), (e) => e.code === 'STORAGE' && /could not be read/.test(e.message), 'no invite is made on top of a list that was never read');
+    assert.throws(() => revokeInvite(eve.invite.id), (e) => e.code === 'STORAGE');
+    assert.equal(flushInvites(), false);
+    assert.ok(!readdirSync(DATA_DIR).includes('invites.json.tmp'), 'nothing was even prepared to replace it');
+    assert.equal(forgetInactive(), 0, 'and nobody’s copy is deleted meanwhile');
+    const refused = await fetch(base + '/api/admin/invite', { method: 'POST', headers: { 'content-type': 'application/json', 'x-admin-token': 'sync-admin-token-123' }, body: JSON.stringify({ name: 'Fay' }) });
+    assert.equal(refused.status, 500);
+    // The disk recovers. The next thing that needs the list reads it, and everyone is still there.
+    rmSync(file, { recursive: true });
+    writeFileSync(file, good);
+    const fay = createInvite('Fay');
+    assert.equal(invitesLoaded(), true);
+    assert.equal(inviteForCode(eve.code).id, eve.invite.id, 'Eve’s code still works');
+    assert.equal(inviteForCode(fay.code).id, fay.invite.id);
+    assert.equal(JSON.parse(readFileSync(file, 'utf8')).invites.length, JSON.parse(good).invites.length + 1);
+    assert.equal(syncRead(eve.invite.id).on, true);
+  } finally { console.warn = warn; rmSync(file, { recursive: true, force: true }); resetInvites(); }
+});
+
+test('a saved story the server cannot store is still checked against an editor’s removal', () => {
+  resetSync();
+  const heavy = (id) => story(id, now - 5000, { citations: Array.from({ length: 12 }, (_, i) => ({ source: 'Source ' + i, url: 'https://example.org/' + 'p'.repeat(560) + i })) });
+  withdrawSaved(['cbig01', 'cnone1'], now - 1000);
+  const out = syncMerge('owner', { enable: true, since: now, prefs: prefs(), prefsAt: now, saved: [heavy('cbig01'), heavy('cbig02'), { id: 'cnone1', headline: '', savedAt: now - 5000 }, { id: 'cnone2', savedAt: 'yesterday' }, 'cnone1', null] }, now);
+  assert.deepEqual(ids(out), [], 'none of them can be stored');
+  assert.deepEqual([...out.withdrawn].sort(), ['cbig01', 'cnone1'], 'the removed ones are named, so the device drops them');
+  assert.deepEqual([...out.over].sort(), ['cbig02', 'cnone2'], 'the others stay on the device');
 });
 
 test('stories a device has but does not upload: every one not carried is named, and an editor’s removal still reaches them', () => {
