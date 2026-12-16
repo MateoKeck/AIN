@@ -107,6 +107,19 @@ const json = (req, res, code, body, headers = {}) => send(req, res, code, { 'con
 // believed only when TRUST_PROXY says a proxy of ours wrote it, and then only the LAST entry (the
 // one our proxy added). An IPv6 address counts as its /64: one subscriber holds a whole /64.
 const TRUST_PROXY = /^(1|true|yes)$/i.test(process.env.TRUST_PROXY || '');
+// The scheme the browser used to reach the app, read one way everywhere it matters. The app
+// itself speaks plain HTTP behind a proxy that ends TLS, which reports the original scheme in
+// X-Forwarded-Proto; a chain of proxies can list several ("http, https"), and any TLS hop on the
+// way in means the public address is https.
+export function requestScheme(req, trustProxy = TRUST_PROXY) {
+  if (req.socket?.encrypted) return 'https';
+  if (!trustProxy) return 'http';
+  return String(req.headers['x-forwarded-proto'] || '').split(',').some((x) => x.trim().toLowerCase() === 'https') ? 'https' : 'http';
+}
+// Whether cookies should be marked Secure. The header is read here even without TRUST_PROXY:
+// a client that forges it over plain HTTP only gets a cookie its own browser will not send back,
+// while a real HTTPS deployment that forgot TRUST_PROXY still gets Secure cookies.
+const secureCookies = (req) => requestScheme(req, true) === 'https';
 export function clientIp(req, trustProxy = TRUST_PROXY) {
   const forwarded = trustProxy ? String(req.headers['x-forwarded-for'] || '').split(',').map((x) => x.trim()).filter(Boolean).at(-1) : '';
   let ip = forwarded || req.socket.remoteAddress || 'unknown';
@@ -140,7 +153,7 @@ async function login(req, res) {
   const who = signIn(code);
   if (!who) return json(req, res, 401, { error: 'That code is not right.' });
   clearAttempts(ip);
-  return json(req, res, 200, { ok: true }, { 'set-cookie': sessionCookie(req.headers['x-forwarded-proto'] === 'https', Date.now(), who.invite) });
+  return json(req, res, 200, { ok: true }, { 'set-cookie': sessionCookie(secureCookies(req), Date.now(), who.invite) });
 }
 
 // Where this app is reached from outside, for the absolute addresses a podcast feed needs.
@@ -151,7 +164,8 @@ export function publicOrigin(req, fixed = PUBLIC_URL) {
   if (fixed) return fixed;
   const host = String(req.headers.host || '');
   const ok = /^[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:\d{1,5})?$/i.test(host) || /^\[[0-9a-f:]+\](:\d{1,5})?$/i.test(host);
-  return `${req.headers['x-forwarded-proto'] === 'https' ? 'https' : 'http'}://${ok ? host : `localhost:${PORT}`}`;
+  // Read as it is for cookies: a wrong guess here only produces a feed address that does not load.
+  return `${requestScheme(req, true)}://${ok ? host : `localhost:${PORT}`}`;
 }
 
 const PODCAST_PATH = /^\/podcast\/([a-z0-9]{5,10}\.[A-Za-z0-9_-]{32})\/(?:(feed\.xml)|episode\/(\d{4}-\d{2}-\d{2})-(\d{1,4})\.(mp3|m4a|json))$/;
@@ -309,10 +323,9 @@ export function sameOrigin(req, trustProxy = TRUST_PROXY, fixed = PUBLIC_URL) {
   // With PUBLIC_URL set, that is the app's origin, whatever this request's own headers say.
   if (fixed) { try { return new URL(origin).origin === new URL(fixed).origin; } catch { return false; } }
   // An origin is scheme, host and port: http://app.example is not the https app at app.example.
-  // The scheme the browser used is this connection's, or, behind a proxy of ours that ends TLS,
-  // the one it reports. That header is believed only with TRUST_PROXY, like X-Forwarded-For.
-  const forwarded = trustProxy ? String(req.headers['x-forwarded-proto'] || '').split(',').pop().trim().toLowerCase() : '';
-  const scheme = forwarded === 'https' || forwarded === 'http' ? forwarded : req.socket?.encrypted ? 'https' : 'http';
+  // The scheme is worked out as it is for cookies, except that here the proxy's header is
+  // believed only with TRUST_PROXY, like X-Forwarded-For.
+  const scheme = requestScheme(req, trustProxy);
   try { const o = new URL(origin); return o.host === req.headers.host && o.protocol === scheme + ':'; } catch { return false; }
 }
 
@@ -348,7 +361,7 @@ async function adminSession(req, res) {
   try { token = String(JSON.parse(await readBody(req)).token || ''); } catch { return json(req, res, 400, { error: 'bad request' }); }
   if (!validAdmin(token)) return json(req, res, 403, { error: 'That is not the admin token.' });
   clearAttempts(ip);
-  return json(req, res, 200, { ok: true }, { 'set-cookie': adminCookie(req.headers['x-forwarded-proto'] === 'https') });
+  return json(req, res, 200, { ok: true }, { 'set-cookie': adminCookie(secureCookies(req)) });
 }
 
 // Editorial and cost controls. Off unless ADMIN_TOKEN is set; never reachable with the reader access code alone.
@@ -456,7 +469,7 @@ async function serveStatic(req, url, res) {
     // The tag lets a revalidation come back as an empty "not modified" instead of the whole file.
     const headers = { 'content-type': MIME[path.extname(file)] || 'application/octet-stream', 'cache-control': 'no-cache', etag };
     // An anonymous device id, used only to count active readers for cost-per-user reporting.
-    if (p === '/index.html' && !deviceId(req.headers.cookie)) headers['set-cookie'] = deviceCookie(req.headers['x-forwarded-proto'] === 'https');
+    if (p === '/index.html' && !deviceId(req.headers.cookie)) headers['set-cookie'] = deviceCookie(secureCookies(req));
     if (!headers['set-cookie'] && String(req.headers['if-none-match'] || '').split(/\s*,\s*/).includes(etag)) return send(req, res, 304, { 'cache-control': 'no-cache', etag }, '');
     return await send(req, res, 200, headers, data, kept);
   } catch {
