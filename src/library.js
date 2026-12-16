@@ -203,7 +203,7 @@ function withdrawn(ids) { if (ids.length) for (const fn of withdrawnListeners) {
 function drop(id) {
   const r = db.stories[id];
   if (!r) return 0;
-  r.audio.forEach(deleteAudio);
+  deleteAudio(r.audio);
   delete db.stories[id];
   return r.audio.length;
 }
@@ -222,7 +222,7 @@ export function correctStory(id, { headline, summary, article, note, clear } = {
     r.version++;
     r.history = [...r.history, { version: r.version, at: Date.now(), reason: 'An editor lifted the correction; the newsroom text is shown again' }].slice(-LIBRARY.historyKept);
     r.narration = null;
-    r.audio.forEach(deleteAudio);
+    deleteAudio(r.audio);
     r.audio = [];
     record({ kind: 'lifted', id, headline: r.body.headline, note: 'An editor lifted an earlier correction; the newsroom text is shown again.' });
     flushLibrary();
@@ -234,7 +234,7 @@ export function correctStory(id, { headline, summary, article, note, clear } = {
   r.version++;
   r.history = [...r.history, { version: r.version, at: r.correction.at, reason: 'Correction: ' + r.correction.note }].slice(-LIBRARY.historyKept);
   r.narration = null; // the spoken version must be redone from the corrected text
-  r.audio.forEach(deleteAudio);
+  deleteAudio(r.audio);
   r.audio = [];
   record({ kind: 'correction', id, headline: fields.headline || r.body.headline, note: r.correction.note, at: r.correction.at });
   flushLibrary();
@@ -332,7 +332,7 @@ export function removePublisher(group, { block = true } = {}) {
     if (!r.groups?.includes(group)) continue;
     ids.push(r.id); // a saved copy of a shared story may still carry this publisher's words and link
     if (r.groups.length === 1) { drop(r.id); unrecord(r.id); removed++; }
-    else { r.groups = r.groups.filter((g) => g !== group); r.material = null; r.narration = null; r.audio.forEach(deleteAudio); r.audio = []; unrecord(r.id, { blank: true }); rewritten++; }
+    else { r.groups = r.groups.filter((g) => g !== group); r.material = null; r.narration = null; deleteAudio(r.audio); r.audio = []; unrecord(r.id, { blank: true }); rewritten++; }
   }
   withdrawn(ids);
   if (block && !db.blocked.includes(group)) db.blocked.push(group);

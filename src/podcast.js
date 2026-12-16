@@ -114,7 +114,10 @@ const xml = (s) => String(s ?? '')
   .replace(/[^\u0009\u000a\u000d -퟿-�\u{10000}-\u{10ffff}]/gu, '') // characters XML 1.0 does not allow
   .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&apos;');
 const clockTime = (sec) => { sec = Math.max(0, Math.round(sec)); return [Math.floor(sec / 3600), Math.floor((sec % 3600) / 60), sec % 60].map((n) => String(n).padStart(2, '0')).join(':'); };
-const storyTitles = (segments) => segments.filter((s) => s.kind === 'story').map((s) => s.title);
+// Podcast apps show an episode description as HTML. A headline is text: anything shaped like a
+// tag is taken out, and any angle bracket left over with it ("5 < 7" keeps its numbers), so it reads the same in every app.
+export const plain = (s) => String(s ?? '').replace(/<[a-z\/!?][^<>]*>/gi, ' ').replace(/[<>]/g, '').replace(/\s+/g, ' ').trim();
+const storyTitles = (segments) => segments.filter((s) => s.kind === 'story').map((s) => plain(s.title)).filter(Boolean);
 
 function itemXml({ base, query, date, v, label, at, segments, seconds, bytes, ext, built }) {
   const titles = storyTitles(segments);
@@ -199,7 +202,12 @@ export async function podcastEpisode({ who, profile, date, v }) {
     if (entry.v !== v) return null;
     // Rebuilt from the per-story audio if the whole file has been cleared out since.
     try { return { ...(await episodeFor(entry.segments)), fresh: false }; }
-    catch (e) { if (e.code === 'BUDGET') throw e; delete feed.days[date]; feed.gone = { ...(feed.gone || {}), [date]: entry.v }; touch(); return null; }
+    catch (e) {
+      // Still whole, so this was a passing failure (a full disk, a converter that timed out):
+      // the fixed day stays as it is and the app is told to come back.
+      if (e.code === 'BUDGET' || intact(entry)) throw e;
+      delete feed.days[date]; feed.gone = { ...(feed.gone || {}), [date]: entry.v }; touch(); return null;
+    }
   }
   // Not fixed yet. Only the next version of the current day's briefing can be made.
   if (v !== lastVersion(feed, date) + 1) return null;
