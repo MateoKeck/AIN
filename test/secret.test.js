@@ -3,7 +3,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
-import { mkdtempSync, readFileSync, writeFileSync, statSync, existsSync, chmodSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync, statSync, existsSync, chmodSync, readdirSync } from 'node:fs';
+import { execFile } from 'node:child_process';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -22,6 +24,7 @@ test('with no SESSION_SECRET a random secret is made once, kept private, and use
   assert.equal(readFileSync(file, 'utf8').trim(), first);
   if (process.platform !== 'win32') assert.equal(statSync(file).mode & 0o777, 0o600, 'readable by the server’s own user only');
   assert.equal(serverSecret(dir, ''), first, 'the same after a restart, so sign-ins and feed addresses survive it');
+  assert.deepEqual(readdirSync(dir), ['server-secret'], 'no working file is left beside it');
   assert.notEqual(serverSecret(fresh(), ''), first, 'and different for every installation');
 });
 
@@ -40,7 +43,23 @@ test('a secret file that came back readable by others is made owner-only before 
   assert.match(next, /^[a-f0-9]{64}$/);
   assert.notEqual(next, secret);
   assert.equal(readFileSync(file, 'utf8'), next + '\n', 'nothing of the damaged file is left behind');
+  assert.deepEqual(readdirSync(dir), ['server-secret']);
   assert.equal(mode(), 0o600);
+});
+
+test('servers that start at the same moment all end up signing with the same secret', async () => {
+  const shared = fresh();
+  const auth = pathToFileURL(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'src', 'auth.js')).href;
+  // Each child is a server starting for the first time on the same data folder.
+  const script = `const { serverSecret } = await import(${JSON.stringify(auth)}); process.stdout.write(serverSecret(${JSON.stringify(shared)}, ''));`;
+  const env = { ...process.env, DATA_DIR: fresh(), ACCESS_CODE: 'a-guessable-phrase' };
+  delete env.NODE_TEST_CONTEXT; delete env.SESSION_SECRET;
+  const start = () => new Promise((resolve, reject) => execFile(process.execPath, ['--input-type=module', '-e', script], { env }, (err, out) => (err ? reject(err) : resolve(out))));
+  const secrets = await Promise.all(Array.from({ length: 12 }, start));
+  assert.match(secrets[0], /^[a-f0-9]{64}$/);
+  assert.equal(new Set(secrets).size, 1, 'one secret between them');
+  assert.equal(readFileSync(path.join(shared, 'server-secret'), 'utf8').trim(), secrets[0], 'and it is the one on disk');
+  assert.deepEqual(readdirSync(shared), ['server-secret']);
 });
 
 test('SESSION_SECRET, when set, is used as it is and nothing is written', () => {
