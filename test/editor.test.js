@@ -7,7 +7,7 @@ process.env.ADMIN_TOKEN = 'editor-token-123456'; // must be set before the serve
 const { SOURCES } = await import('../src/sources.js');
 const { toArticle } = await import('../src/ingest.js');
 const { setArticles } = await import('../src/pipeline.js');
-const { start, server, sameOrigin } = await import('../src/server.js');
+const { start, server, sameOrigin, requestScheme } = await import('../src/server.js');
 const { adminCookie, validAdminSession, resetAttempts } = await import('../src/auth.js');
 const { sampleArticles } = await import('./fixtures/stories.js');
 
@@ -95,6 +95,23 @@ test('sameOrigin reads what the browser says about the request', () => {
   assert.equal(sameOrigin(r({ origin: 'null', host: 'app.example' })), false);
   assert.equal(sameOrigin(r({ origin: 'https://app.example' })), false);
   assert.equal(sameOrigin(r({})), false);
+});
+
+test('cookies and the origin check read the proxy’s scheme the same way', async () => {
+  const r = (headers, socket) => ({ headers, socket });
+  assert.equal(requestScheme(r({}, { encrypted: true }), false), 'https');
+  assert.equal(requestScheme(r({}), true), 'http');
+  assert.equal(requestScheme(r({ 'x-forwarded-proto': 'https' }), true), 'https');
+  assert.equal(requestScheme(r({ 'x-forwarded-proto': 'http, https' }), true), 'https', 'a chain of proxies: any TLS hop means the public address is https');
+  assert.equal(requestScheme(r({ 'x-forwarded-proto': 'HTTPS , http' }), true), 'https');
+  assert.equal(requestScheme(r({ 'x-forwarded-proto': 'https' }), false), 'http', 'not believed without TRUST_PROXY');
+
+  // The session cookie is marked Secure whenever the request came in over HTTPS, however the chain wrote it.
+  const signInWith = async (proto) => (await req('/api/admin/session', { method: 'POST', body: { token: 'editor-token-123456' }, headers: { ...PAGE, ...(proto ? { 'x-forwarded-proto': proto } : {}) } })).headers.get('set-cookie');
+  assert.match(await signInWith('https'), /; Secure/);
+  assert.match(await signInWith('http, https'), /; Secure/);
+  assert.doesNotMatch(await signInWith('http'), /; Secure/);
+  assert.doesNotMatch(await signInWith(null), /; Secure/, 'plain-HTTP development still works');
 });
 
 test('an editor session expires, and locking the console ends it on this browser', async () => {
