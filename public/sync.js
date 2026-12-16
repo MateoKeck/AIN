@@ -37,7 +37,7 @@ const tell = (what) => { for (const fn of listeners) { try { fn(what); } catch {
 // One request carries at most this much, so a long list can never make a request the server
 // refuses: the newest stories go, as many as the server keeps and as fit in SEND_BYTES (the
 // server takes 400 KB in all). The rest are not sent and stay on this device; they are only
-// named (`held`: id and when saved), so an editor's removal still reaches them. If there are
+// named (`held`: id and the server's stamp on the text), so an editor's removal still reaches them. If there are
 // more of those than one request names, each visit names the next HELD_MAX, starting at `from`
 // and going round, so every one of them is checked in turn.
 const SEND_BYTES = 300000;
@@ -51,7 +51,7 @@ export function outgoing(list = saved.list(), from = 0) {
   for (const s of list) { // newest first
     const size = bytes(s);
     if (send.length < SAVED_MAX && size <= room) { send.push(s); room -= size; }
-    else rest.push([s.id, s.savedAt]);
+    else rest.push([s.id, s.asOf || 0]);
   }
   if (rest.length <= HELD_MAX) return { send, held: rest, next: 0 };
   const start = ((Number.isInteger(from) ? from : 0) % rest.length + rest.length) % rest.length;
