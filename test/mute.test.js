@@ -135,4 +135,8 @@ test('Settings keeps twelve of each list, and only an interest that is kept canc
   assert.deepEqual(out.mutes, ['climate'], 'still muted; and one kept among the twelve still outranks its mute');
   assert.equal(typedSubjects('', Array.from({ length: 20 }, (_, i) => 'm' + i).join(',')).mutes.length, 12);
   assert.deepEqual(typedSubjects(undefined, null), { interests: [], mutes: [] });
+  // The same word typed two ways (one accented letter, or a letter and an accent mark) is one subject.
+  assert.deepEqual(typedSubjects('café', 'cafe\u0301, Cafe\u0301 society').mutes, ['cafe\u0301 society']);
+  assert.deepEqual(parseProfile(new URLSearchParams({ interests: 'café', mute: 'cafe\u0301,celebrity' })).mute, ['celebrity'], 'on the server too: following outranks muting');
+  assert.deepEqual(parseProfile(new URLSearchParams({ interests: 'cafe\u0301' })).interests, ['café']);
 });

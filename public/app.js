@@ -1,7 +1,7 @@
 // One personalized daily edition, four ways to follow it: Read, Listen, Watch, Scroll.
 // This file loads the edition once and hands the SAME stories to every format.
-import { $, h, api, ago, icon, setIcon, statusOf, extLink } from './dom.js';
-import { prefs, seen, saved, requestOrder, visits, typedSubjects } from './store.js';
+import { $, h, api, ago, icon, setIcon, statusOf, extLink, seenTag } from './dom.js';
+import { prefs, seen, saved, requestOrder, visits, typedSubjects, newestCopy, sameSubject } from './store.js';
 import { Player } from './player.js';
 import { renderRead } from './read.js';
 import { createReader } from './article.js';
@@ -54,6 +54,13 @@ function applyTheme() {
   const t = prefs.get().theme;
   if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t;
   else delete document.documentElement.dataset.theme;
+}
+
+/** Larger text for reading, for those who want it. Kept on this device, like the theme. */
+function applyTextSize() {
+  const t = prefs.get().textSize;
+  if (t === 'large' || t === 'larger') document.documentElement.dataset.text = t;
+  else delete document.documentElement.dataset.text;
 }
 
 function applyBrand() {
@@ -247,7 +254,8 @@ function ensureRundown() {
 
 /** Open the same story in another format. `story` is a fallback copy for stories no longer in the paper. */
 async function openStory(id, format, story) {
-  const s = state.stories.get(id) || state.extra.get(id) || story;
+  // The latest text this page holds: the edition's copy, unless one fetched since is newer.
+  const s = newestCopy(state.stories.get(id), state.extra.get(id), story);
   if (format === 'read') {
     if (s?.citations) { reader.open(s); return; }
     toast('That story is no longer in today’s edition.');
@@ -294,6 +302,7 @@ function openPrefs() {
   $('length').value = p.length;
   $('skipSeen').checked = p.skipSeen !== false;
   $('theme').value = p.theme || 'auto';
+  $('textSize').value = ['large', 'larger'].includes(p.textSize) ? p.textSize : 'default';
   $('syncSection').hidden = !state.config.sync;
   $('syncOn').checked = syncOn();
   $('syncNote').textContent = 'A copy is kept on this server under your sign-in. What you read, hear or watch stays on this device. Whichever device changed its settings most recently sets them for all. Switching this off deletes the copy and stops it on your other devices.'
@@ -309,9 +318,10 @@ function openPrefs() {
         // A subject typed into both boxes is followed: asking for more of something outranks asking for less.
         ...typedSubjects($('interests').value, $('mutes').value),
         general: $('general').value, count: Number($('count').value), visual: $('visual').value, autoplay: $('autoplay').checked,
-        length: $('length').value, skipSeen: $('skipSeen').checked, theme: $('theme').value, onboarded: true,
+        length: $('length').value, skipSeen: $('skipSeen').checked, theme: $('theme').value, textSize: $('textSize').value, onboarded: true,
       });
       applyTheme();
+      applyTextSize();
       const want = $('syncOn').checked;
       if (state.config.sync && want !== syncOn()) {
         try {
@@ -370,7 +380,14 @@ async function openAbout() {
 // ---- beyond the edition, when the reader asks ----------------------------------
 /** A story from outside the edition, kept so it can be opened, saved and returned to. */
 function keepExtra(stories) {
-  for (const s of stories) if (!state.stories.has(s.id)) state.extra.set(s.id, s);
+  for (const s of stories) {
+    // The edition's own copy is the one to open, unless this is a later text: an editor has
+    // corrected the story since the edition loaded. Then it is the later text that opens, for
+    // the reasons the edition gave for showing the story.
+    const mine = state.stories.get(s.id);
+    if (newestCopy(mine, state.extra.get(s.id), s) !== s) continue;
+    state.extra.set(s.id, mine ? { ...s, why: mine.why, placement: mine.placement, matched: mine.matched } : s);
+  }
 }
 /** "Continue reading": the next page of today's other stories. */
 async function more(seen) {
@@ -385,7 +402,7 @@ async function depth(id) {
   return d;
 }
 // Declared as functions (not constants) because `ctx`, built at the top of this file, names them.
-function sameTerm(a, b) { return a.trim().toLowerCase() === b.trim().toLowerCase(); }
+const sameTerm = sameSubject;
 function following(name) { return (prefs.get().interests || []).some((i) => sameTerm(i, name)); }
 /**
  * Follow or stop following a subject. This is the only way the edition learns what a reader
@@ -426,6 +443,53 @@ function afterReading() {
   if (!state.followed) return;
   state.followed = false;
   loadEdition();
+}
+
+// ---- search: today's verified stories, nothing else ---------------------------
+const search = { timer: 0, run: 0, last: '' };
+function openSearch() {
+  const input = $('searchInput');
+  input.value = '';
+  search.last = '';
+  search.run++; // an answer still on its way belongs to the search before this one
+  $('searchResults').replaceChildren();
+  $('searchStatus').textContent = 'Search covers the stories in today’s newsroom that passed the source checks. What you look for is not kept.';
+  $('searchDialog').showModal();
+  input.focus();
+}
+async function runSearch() {
+  clearTimeout(search.timer);
+  const q = $('searchInput').value.trim();
+  if (q === search.last) return;
+  search.last = q;
+  const mine = ++search.run;
+  const status = $('searchStatus'), list = $('searchResults');
+  if (q.length < 2) { list.replaceChildren(); status.textContent = q ? 'Keep typing: at least two letters.' : 'Search covers the stories in today’s newsroom that passed the source checks. What you look for is not kept.'; return; }
+  status.textContent = 'Looking…';
+  let found;
+  try { found = await api('/api/search?' + prefs.query(undefined, { q })); }
+  catch {
+    if (mine !== search.run) return;
+    search.last = ''; // so the same words can be tried again
+    list.replaceChildren();
+    status.textContent = navigator.onLine === false ? 'Search needs a connection. Your saved edition is still here to read.' : 'Could not search just now. Try again in a moment.';
+    return;
+  }
+  if (mine !== search.run) return; // a newer search has been asked for since
+  keepExtra(found.stories);
+  if (!found.stories.length) {
+    list.replaceChildren();
+    status.textContent = found.terms.length ? `Nothing in today’s newsroom mentions ${found.terms.length > 1 ? 'all of ' : ''}“${found.q}”. Search covers today’s verified stories, not the wider web.` : 'Type a name, a place or a subject.';
+    return;
+  }
+  status.textContent = found.total > found.stories.length ? `The ${found.stories.length} closest of ${found.total} stories.` : `${found.total} ${found.total === 1 ? 'story' : 'stories'}.`;
+  list.replaceChildren(...found.stories.map((r) => {
+    const st = statusOf(r);
+    return h('li', {},
+      h('button', { type: 'button', class: 'related-open', onclick: () => { $('searchDialog').close(); openStory(r.id, 'read', r); } }, r.headline),
+      r.summary ? h('p', { class: 'related-dek' }, r.summary) : null,
+      h('div', { class: 'meta' }, h('span', { class: st.kind }, st.short), h('span', {}, labels[(r.topics || [])[0]] || 'News'), r.publishedAt ? h('span', {}, ago(r.publishedAt)) : null, seenTag(r.id, 'read')));
+  }));
 }
 
 /** Said when the reader's devices hold more saved stories between them than sync carries. Nothing is deleted. */
@@ -503,6 +567,7 @@ async function openPodcast() {
 async function main() {
   document.querySelectorAll('[data-icon]').forEach((el) => el.replaceWith(icon(el.dataset.icon)));
   applyTheme();
+  applyTextSize();
   try { state.config = { ...state.config, ...(await api('/api/config')) }; }
   catch (e) { if (e.message === 'sign in required') return; }
   for (const t of state.config.topics) labels[t.id] = t.label;
@@ -533,6 +598,11 @@ async function main() {
     location.href = '/logout';
   });
   $('savedBtn').addEventListener('click', openSaved);
+  $('searchBtn').addEventListener('click', openSearch);
+  $('searchInput').addEventListener('input', () => { clearTimeout(search.timer); search.timer = setTimeout(runSearch, 280); });
+  // Enter searches at once. The sheet is a form, and without this Enter would close it.
+  $('searchForm').addEventListener('submit', (e) => { e.preventDefault(); runSearch(); });
+  $('searchDialog').addEventListener('close', () => { clearTimeout(search.timer); search.run++; });
   $('aboutBtn').addEventListener('click', openAbout);
   $('correctionsBtn').addEventListener('click', openCorrections);
   $('count').addEventListener('input', () => { $('countOut').textContent = $('count').value; });

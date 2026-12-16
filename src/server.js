@@ -20,7 +20,7 @@ import { BRAND } from './brand.js';
 import { imageFor, dropImagesOf } from './images.js';
 import { dataState, dropDataGroup, DATA_SOURCES } from './datadesk.js';
 import { createInvite, revokeInvite, listInvites, noteOpened, inviteName, invitesUnconfirmed, confirmInvites } from './invites.js';
-import { moreFor, moreCount, depthFor, MORE_PAGE, storyFor, heldToday } from './explore.js';
+import { moreFor, moreCount, depthFor, MORE_PAGE, storyFor, heldToday, searchFor } from './explore.js';
 import { LIBRARY } from './policy.js';
 import { SYNC, readerKey, syncRead, syncMerge, syncStop, syncForget, forgetInactive } from './sync.js';
 import { STORY_ID } from './editions.js';
@@ -280,6 +280,11 @@ async function handleApi(req, url, res, session) {
     const id = url.searchParams.get('id') || '';
     const depth = STORY_ID.test(id) ? await depthFor(id, parseProfile(url.searchParams)) : null;
     return depth ? json(req, res, 200, depth) : json(req, res, 404, { error: 'That story is no longer in today’s newsroom.' });
+  }
+  if (p === '/api/search') {
+    // Today's verified stories that mention every word asked for. The words are used once and not kept.
+    try { return json(req, res, 200, await searchFor(url.searchParams.get('q') || '', parseProfile(url.searchParams))); }
+    catch (e) { if (e.code === 'BUSY') return json(req, res, 503, { error: 'The newsroom is being updated. Try again in a moment.' }); throw e; }
   }
   if (p === '/api/story') {
     // One story a reader asked for by id (from the corrections record), as today's newsroom holds it.

@@ -197,6 +197,19 @@ button { cursor: pointer; -webkit-tap-highlight-color: transparent; }
 .keypoints ul { margin: 0; padding-left: 18px; font-size: 16px; }
 .keypoints li + li { margin-top: 6px; }
 .reader-text p { margin: 0 0 1.05em; font-size: 18.5px; line-height: 1.62; color: var(--body); }
+/* Text size for reading: body text and summaries grow; headlines and controls keep their place. */
+:root[data-text='large'] { --read: 1.14; }
+:root[data-text='larger'] { --read: 1.3; }
+:root[data-text] .reader-text p { font-size: calc(18.5px * var(--read)); }
+:root[data-text] .reader-dek { font-size: calc(19px * var(--read)); }
+:root[data-text] .dek, :root[data-text] .keypoints ul { font-size: calc(16px * var(--read)); }
+:root[data-text] .story.lead .dek { font-size: calc(18px * var(--read)); }
+:root[data-text] .related-dek { font-size: calc(15px * var(--read)); }
+:root[data-text] .hed { font-size: calc(21px * (1 + (var(--read) - 1) / 2)); }
+:root[data-text] .story.lead .hed { font-size: clamp(28px, 5.4vw, 44px); }
+:root[data-text] .deeper-panel > p, :root[data-text] .deeper-panel > ul { font-size: calc(17px * var(--read)); }
+.search-status { margin: 12px 0 4px; color: var(--muted); font-size: 13.5px; }
+#searchResults { min-height: 120px; }
 .reader-text p:first-child::first-letter { font-size: 3.1em; line-height: .86; float: left; padding: 6px 8px 0 0; font-weight: 700; color: var(--ink); }
 .provenance { margin: 18px 0 8px; font: italic 13.5px var(--serif); color: var(--muted); }
 .original a { display: inline-flex; align-items: center; gap: 6px; font: 600 14px var(--sans); }

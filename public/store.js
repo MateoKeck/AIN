@@ -7,7 +7,7 @@ const emit = (name, detail) => window.dispatchEvent(new CustomEvent(name, { deta
 export const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
 
 // ---- Preferences -----------------------------------------------------------
-const PREF_DEFAULTS = { topics: null, interests: [], mutes: [], described: '', general: 'balanced', count: 12, visual: 'balanced', autoplay: false, length: 'standard', skipSeen: true, speed: 1, theme: 'auto', onboarded: false };
+const PREF_DEFAULTS = { topics: null, interests: [], mutes: [], described: '', general: 'balanced', count: 12, visual: 'balanced', autoplay: false, length: 'standard', skipSeen: true, speed: 1, theme: 'auto', textSize: 'default', onboarded: false };
 export const prefs = {
   get() {
     const p = { ...PREF_DEFAULTS, ...get('de:prefs', {}) };
@@ -41,7 +41,7 @@ export const prefs = {
 };
 
 // ---- Sync across devices (opt-in; see sync.js) ------------------------------
-// The settings that follow a reader to their other devices. The colour theme stays per device.
+// The settings that follow a reader to their other devices. The colour theme and the text size stay per device.
 export const CARRIED = ['topics', 'interests', 'mutes', 'described', 'general', 'count', 'visual', 'autoplay', 'length', 'skipSeen', 'speed', 'onboarded'];
 export const carried = (p) => Object.fromEntries(CARRIED.map((k) => [k, p[k]]));
 // on: this device takes part. who: the tag of the reader who switched it on here (the browser's
@@ -173,13 +173,30 @@ export const saved = {
 };
 
 /**
+ * Of the copies of one story a page holds (the edition's, one fetched since, one handed over
+ * with a click), the one to show: the latest text, by the server's stamp on it (`asOf`). An
+ * editor may have corrected the story since the edition loaded. The first given wins a tie.
+ */
+export function newestCopy(...copies) {
+  return copies.filter(Boolean).reduce((best, s) => (!best || (s.asOf || 0) > (best.asOf || 0) ? s : best), undefined);
+}
+
+/** A link that can be passed on: a whole http(s) address, or nothing. A prefix alone ("https://[") is not one. */
+export function webLink(url) {
+  try { const u = new URL(String(url || '')); return u.protocol === 'https:' || u.protocol === 'http:' ? u.href : ''; } catch { return ''; }
+}
+
+/** Whether two typed subjects are the same one: case aside, and however an accent was typed (one letter, or a letter and a mark). */
+export const sameSubject = (a, b) => String(a).trim().toLowerCase().normalize('NFC') === String(b).trim().toLowerCase().normalize('NFC');
+
+/**
  * What Settings keeps of the two lists a reader types: at most `max` of each. A subject in both
  * is followed, since asking for more of something outranks asking for less. That is judged by
  * the interests that are kept, not by everything typed: an interest beyond the limit is not
  * followed, so it must not cancel its mute either.
  */
 export function typedSubjects(interestsText, mutesText, max = 12) {
-  const same = (a, b) => a.trim().toLowerCase() === b.trim().toLowerCase();
+  const same = (a, b) => sameSubject(a, b);
   const interests = String(interestsText || '').split(',').map((s) => s.trim()).filter(Boolean).slice(0, max);
   const mutes = String(mutesText || '').split(',').map((s) => s.trim().toLowerCase()).filter((m) => m && !interests.some((i) => same(i, m))).slice(0, max);
   return { interests, mutes };

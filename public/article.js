@@ -1,7 +1,7 @@
 // One story in full: the article page every format opens ("Full story").
 // The story's sources and "Why this story?" are always at the bottom, in plain language.
 import { $, h, fill, pct, ago, statusOf, saveButton, seenTag, extLink, icon, holdBehind } from './dom.js';
-import { seen } from './store.js';
+import { seen, webLink } from './store.js';
 import { visualEl } from './visuals.js';
 
 /** Sources, with the licence each one is used under. */
@@ -115,6 +115,32 @@ function relatedEl(d, ctx) {
   ];
 }
 
+/**
+ * Passing a story on. The app is private, so what is shared is the headline and a link to the
+ * original report at its publisher, which anyone can open. Nothing goes through this server.
+ */
+function shareButtons(s, first, ctx) {
+  const none = () => ctx.toast('This story has no link to pass on.');
+  const copy = async () => {
+    const url = webLink(first.url);
+    if (!url) return none();
+    try { await navigator.clipboard.writeText(`${s.headline}\n${url}`); ctx.toast(`Copied the headline and the link to ${first.source}.`); }
+    catch { ctx.toast('Could not copy the link. Use “Read the original” below instead.'); }
+  };
+  const share = async () => {
+    const url = webLink(first.url);
+    if (!url) return none();
+    try { await navigator.share({ title: s.headline, text: s.headline, url }); }
+    // The sheet was closed, or the device had nowhere to send it (both are reported the same
+    // way): nothing is copied behind the reader's back. "Copy link" is next to this button.
+    catch (e) { if (e?.name !== 'AbortError') await copy(); }
+  };
+  return [
+    typeof navigator.share === 'function' ? h('button', { type: 'button', class: 'pill-btn', onclick: share, title: `Share the headline and the link to ${first.source}` }, icon('share'), 'Share') : null,
+    h('button', { type: 'button', class: 'pill-btn', onclick: copy, title: `Copy the headline and the link to ${first.source}` }, 'Copy link'),
+  ];
+}
+
 export function createReader(ctx) {
   const root = $('reader');
   const body = $('readerBody');
@@ -154,7 +180,8 @@ export function createReader(ctx) {
       h('div', { class: 'story-actions' },
         also ? h('button', { type: 'button', class: 'pill-btn', onclick: () => ctx.openStory(s.id, 'listen', s) }, icon('listen'), 'Listen') : null,
         also ? h('button', { type: 'button', class: 'pill-btn', onclick: () => ctx.openStory(s.id, 'watch', s) }, icon('watch'), 'Watch') : null,
-        saveButton(s, { text: true })),
+        saveButton(s, { text: true }),
+        first ? shareButtons(s, first, ctx) : null),
       visual,
       points.length >= 2 ? h('div', { class: 'keypoints' }, h('h2', {}, 'Key points'), h('ul', {}, points.map((t) => h('li', {}, t)))) : null,
       showBody ? h('div', { class: 'reader-text' }, paragraphs.map((p) => h('p', {}, p))) : null,

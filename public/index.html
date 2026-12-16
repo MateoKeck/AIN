@@ -22,6 +22,7 @@
       <span class="brand-name" data-brand="name">AINA</span>
     </a>
     <div class="appbar-actions">
+      <button id="searchBtn" class="icon-btn" type="button" aria-label="Search today’s stories" title="Search today’s stories"><span data-icon="search"></span></button>
       <button id="savedBtn" class="icon-btn" type="button" aria-label="Saved stories" title="Saved stories"><span data-icon="save"></span><span class="badge" id="savedCount" hidden></span></button>
       <button id="settingsBtn" class="icon-btn" type="button" aria-label="Preferences" title="Preferences"><span data-icon="settings"></span></button>
     </div>
@@ -175,6 +176,14 @@
             <option value="dark">Dark</option>
           </select>
         </label>
+        <label class="field" for="textSize">Text size for reading
+          <select id="textSize">
+            <option value="default">Standard</option>
+            <option value="large">Large</option>
+            <option value="larger">Extra large</option>
+          </select>
+          <small>Applies on this device only.</small>
+        </label>
 
         <div id="syncSection" hidden>
           <h3>Your devices</h3>
@@ -207,6 +216,17 @@
     <form method="dialog">
       <div class="sheet-head"><h2 id="podcastDialogTitle">Your briefing as a podcast</h2><button type="button" data-close="close" class="icon-btn" aria-label="Close"><span data-icon="close"></span></button></div>
       <div class="sheet-body" id="podcastBody"></div>
+    </form>
+  </dialog>
+
+  <dialog id="searchDialog" class="sheet" aria-labelledby="searchDialogTitle">
+    <form method="dialog" id="searchForm">
+      <div class="sheet-head"><h2 id="searchDialogTitle">Search today’s stories</h2><button type="button" data-close="close" class="icon-btn" aria-label="Close"><span data-icon="close"></span></button></div>
+      <div class="sheet-body">
+        <input id="searchInput" type="text" inputmode="search" enterkeyhint="search" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="80" aria-label="Words to look for" placeholder="A name, a place, a subject">
+        <p id="searchStatus" class="search-status" role="status"></p>
+        <ul id="searchResults" class="related"></ul>
+      </div>
     </form>
   </dialog>
 

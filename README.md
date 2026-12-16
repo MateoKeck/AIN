@@ -87,6 +87,19 @@ Under the masthead, "Since you were last here" says how many stories are new, up
 corrected since the previous visit. It is worked out on the device. Offline, the app says it is
 showing the edition saved on the device, and brings the live one back when the connection returns.
 
+### Search, share and text size
+
+The magnifier in the top bar searches today's stories: the ones that passed the source checks,
+not the wider web. Every word typed has to be in the story; a headline match comes first, then
+importance. What a reader looks for is not kept or counted, and never shapes their edition.
+
+A story's Share and Copy link buttons pass on its headline and the link to the original report
+at its publisher: Share through the device's own share sheet, where there is one, and Copy link
+through the clipboard, always. The app itself stays private; nothing shared goes through this server.
+
+Settings has a text size for reading (standard, large, extra large). Like the colour theme, it
+belongs to the device and is not synced.
+
 ### The same on every device
 
 In Settings, "Keep my settings and saved stories the same on all my devices" is off until a
@@ -197,7 +210,7 @@ evaluated, and which tools are worth connecting next are in [docs/MEDIA.md](docs
 | `src/verify.js` | Trust checks, ranking, source variety, selection |
 | `src/library.js`, `edition.js` | The shared content library and the story writer |
 | `src/editions.js` | The personal editor |
-| `src/explore.js` | Beyond the edition: Continue reading, Read more about this, More like this |
+| `src/explore.js` | Beyond the edition: Continue reading, Read more about this, More like this, search |
 | `src/sync.js`, `public/sync.js` | Opt-in sync of one reader's settings and saved stories across their devices |
 | `src/clock.js` | The server's time for texts and removals: never repeats, never runs backward |
 | `src/script.js`, `tts.js` | The rundown and the voice |
