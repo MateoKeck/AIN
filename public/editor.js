@@ -108,7 +108,8 @@ const LOADERS = {
 async function load(tab = state.tab) {
   const mine = ++state.loading;
   let got;
-  try { got = await LOADERS[tab](); } catch (e) { if (!(e instanceof Locked)) say(e.message, 'bad'); return; }
+  // Only the newest load speaks: a superseded one must not put its error above another tab's panel.
+  try { got = await LOADERS[tab](); } catch (e) { if (mine === state.loading && !(e instanceof Locked)) say(e.message, 'bad'); return; }
   // A newer load has the page now. An older answer must not replace what that one fetched, or a
   // story an editor has just removed could be listed again.
   if (mine !== state.loading) return;
