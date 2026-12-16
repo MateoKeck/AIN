@@ -45,16 +45,21 @@ function beyond(edition, profile) {
 }
 
 /**
- * One page of "Continue reading". `offset` counts stories already shown. The answer says how
- * many are left, so the app can always tell the reader where the end is.
+ * One page of "Continue reading": the next stories the reader does not have yet. `seen` names
+ * the ones already on their page. Naming them, rather than counting them, is what keeps the
+ * list whole while the newsroom moves: if a story they were shown is removed, or a new one
+ * arrives above it, a count would skip or repeat one. (`offset` still works for a caller that
+ * only counts.) The answer says how many are left, so the app can always tell the reader where
+ * the end is.
  */
-export async function moreFor(profile, { offset = 0, limit = MORE_PAGE } = {}) {
+export async function moreFor(profile, { offset = 0, limit = MORE_PAGE, seen = null } = {}) {
   const edition = await editionFor(profile);
   const rest = beyond(edition, profile);
-  const from = Math.min(Math.max(0, Math.floor(offset) || 0), rest.length);
-  const page = rest.slice(from, from + limit);
-  const stories = await Promise.all(page.map(writeStory));
-  return { editionId: edition.id, offset: from, stories, total: rest.length, remaining: rest.length - from - stories.length };
+  let left;
+  if (seen) { const have = new Set(seen); left = rest.filter((c) => !have.has(c.id)); }
+  else left = rest.slice(Math.min(Math.max(0, Math.floor(offset) || 0), rest.length));
+  const stories = await Promise.all(left.slice(0, limit).map(writeStory));
+  return { editionId: edition.id, offset: rest.length - left.length, stories, total: rest.length, remaining: left.length - stories.length };
 }
 
 /** How many stories "Continue reading" would offer, without writing any of them. */
@@ -288,7 +293,8 @@ export async function depthFor(id, profile) {
     // Written once per story version and kept in the library, like the story itself. A briefing
     // that fails its checks is simply not shown: the rest of the page stands without it.
     // Not under an editor's correction: the briefing is written from the sources, and the editor has said the sources' account needed correcting.
-    llmEnabled() && !story.correction ? storedDepth(story, () => briefing(c)) : null,
+    // It is written from this snapshot of the facts (`c`) for this revision of the text (`story`); the library keeps or shows it only while both still stand.
+    llmEnabled() && !story.correction ? storedDepth(story, c, () => briefing(c)) : null,
   ]);
   return { id, version: story.version, fullText: fullTextOf(c, story), reports: reportsOf(c, story), timeline: timelineOf(c, story), briefing: deeper, related, subjects: subjectsOf(c) };
 }

@@ -9,6 +9,7 @@ process.env.ANTHROPIC_API_KEY = 'test-anthropic-key';
 
 const calls = [];
 let briefingReply = () => '{}';
+let briefingHold = null; // a promise the stand-in waits on before answering a briefing, so a test can act while the model is "writing"
 const storyReply = { headline: 'Norland and Eastmark agree ceasefire after Geneva talks', summary: 'Norland and Eastmark agreed a ceasefire after three days of talks in Geneva mediated by the United Nations. The truce begins at midnight.', article: 'Norland and Eastmark agreed a ceasefire after talks in Geneva.\n\nThe truce begins at midnight.\n\nMonitors will be deployed along the border, both governments said.', takeaways: ['A ceasefire was agreed in Geneva.', 'Monitors will be deployed along the border.'] };
 globalThis.fetch = async (url, opts = {}) => {
   const u = String(url);
@@ -17,6 +18,7 @@ globalThis.fetch = async (url, opts = {}) => {
   const prompt = body.messages[0].content;
   const deeper = /asked to go deeper/.test(prompt);
   calls.push({ deeper, prompt, headers: opts.headers || {}, body });
+  if (deeper && briefingHold) await briefingHold;
   return new Response(JSON.stringify({ content: [{ type: 'text', text: deeper ? briefingReply() : JSON.stringify(storyReply) }], usage: { input_tokens: 1100, output_tokens: 300 } }), { status: 200, headers: { 'content-type': 'application/json' } });
 };
 
@@ -25,7 +27,8 @@ const { toArticle } = await import('../src/ingest.js');
 const { setArticles, getState } = await import('../src/pipeline.js');
 const { parseProfile, invalidateEditions } = await import('../src/editions.js');
 const { depthFor } = await import('../src/explore.js');
-const { resetLibrary, correctStory } = await import('../src/library.js');
+const { resetLibrary, correctStory, depthFor: storedDepth } = await import('../src/library.js');
+const { writeStory } = await import('../src/edition.js');
 const { report, resetMeter } = await import('../src/meter.js');
 const { sampleArticles } = await import('./fixtures/stories.js');
 
@@ -42,7 +45,7 @@ const good = {
   next: 'Monitors are to be sent to the border.',
 };
 
-test.beforeEach(() => { resetLibrary(); resetMeter(); invalidateEditions(); calls.length = 0; });
+test.beforeEach(() => { resetLibrary(); resetMeter(); invalidateEditions(); calls.length = 0; briefingHold = null; });
 
 test('the deeper briefing is written once from the sources only, checked, and shared by every reader', async () => {
   briefingReply = () => 'Here is the briefing:\n' + JSON.stringify(good);
@@ -116,4 +119,48 @@ test('no AI briefing under an editor’s correction: the sources’ account is w
   assert.equal(d.briefing, null);
   assert.equal(deeperCalls().length, 1, 'and none is requested');
   assert.equal(d.reports.length, 4, 'the reports themselves are still listed');
+});
+
+test('a briefing still being written when an editor corrects the story never reaches a reader, and is not kept', async () => {
+  briefingReply = () => JSON.stringify(good);
+  const id = ceasefire().id;
+  let release;
+  briefingHold = new Promise((r) => { release = r; });
+  const pending = depthFor(id, profile);
+  while (!deeperCalls().length) await new Promise((r) => setTimeout(r, 2)); // the model has been asked
+  assert.ok(correctStory(id, { summary: 'Corrected: the truce begins at noon, not midnight.', note: 'An earlier version gave the wrong time.' }));
+  release();
+  const d = await pending;
+  assert.equal(d.briefing, null, 'written from the uncorrected sources, so it is not shown');
+  assert.equal(d.reports.length, 4, 'the rest of the page stands');
+
+  // The correction is lifted: the briefing is written again for the text now shown, not served from the abandoned one.
+  briefingHold = null;
+  assert.ok(correctStory(id, { clear: true }));
+  invalidateEditions();
+  const after = await depthFor(id, profile);
+  assert.ok(after.briefing);
+  assert.equal(deeperCalls().length, 2);
+});
+
+test('a briefing is tied to the revision and the facts it was written from: a record that has moved on gives none', async () => {
+  const c = ceasefire();
+  const story = await writeStory(c);
+  let asked = 0;
+  const generate = async () => { asked++; return { background: ['x'], known: [], unknown: [], next: '', generatedBy: 'claude' }; };
+
+  // Asked for an earlier revision than the one the library now holds (a newer write landed in between).
+  assert.equal(await storedDepth({ ...story, version: story.version - 1 }, c, generate), null);
+  // Asked with facts the stored text does not rest on (the cluster as it was before a source joined).
+  const older = { ...c, independent: c.independent - 1 };
+  assert.equal(await storedDepth(story, older, generate), null);
+  assert.equal(asked, 0, 'nothing is written, kept or paid for');
+
+  // The matching revision and facts: written once, then kept.
+  assert.ok(await storedDepth(story, c, generate));
+  assert.ok(await storedDepth(story, c, generate));
+  assert.equal(asked, 1);
+  // And once the record has moved on, the kept one is not handed out for the older snapshot.
+  assert.equal(await storedDepth(story, older, generate), null);
+  assert.equal(asked, 1);
 });

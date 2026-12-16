@@ -376,8 +376,8 @@ function keepExtra(stories) {
   for (const s of stories) if (!state.stories.has(s.id)) state.extra.set(s.id, s);
 }
 /** "Continue reading": the next page of today's other stories. */
-async function more(offset) {
-  const page = await api('/api/more?' + prefs.query(undefined, { offset: String(offset) }));
+async function more(seen) {
+  const page = await api('/api/more?' + prefs.query(undefined, { seen: seen.join(',') }));
   keepExtra(page.stories);
   return page;
 }
