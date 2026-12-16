@@ -55,6 +55,8 @@ export function ttsMode() {
   return 'device';
 }
 const provider = () => PROVIDERS[ttsMode()];
+/** The kind of file the voice in use makes ('mp3', 'm4a'), or null when the reader's device does the speaking. */
+export const voiceExt = () => provider().ext;
 
 const texts = new Map();     // id -> { text, purpose } (only text this server generated)
 const inflight = new Map();  // id -> Promise<Buffer>
@@ -267,6 +269,33 @@ export async function audioFor(id, ext) {
 }
 
 // ---- whole-episode files ------------------------------------------------------------
+/** The name a whole-episode file is kept under: the voice and the exact parts, in order. */
+export const episodeKey = (segments, mode = ttsMode()) => crypto.createHash('sha256').update(mode + '|' + segments.map((s) => s.id).join(',')).digest('hex').slice(0, 32);
+/** True while a voiced part is still on disk. It is deleted when its story is corrected, removed or expires. */
+export function segmentVoiced(id) {
+  const p = provider();
+  return !!p.ext && ID_RE.test(id) && existsSync(path.join(DIR, `${id}.${p.ext}`));
+}
+function dropEpisode(key) {
+  for (const ext of [...Object.keys(AUDIO_MIME), 'json']) { try { unlinkSync(path.join(DIR, `ep-${key}.${ext}`)); } catch { /* not there */ } }
+}
+// When each part was last withdrawn, on a counter rather than the wall clock, so "after this
+// episode started" is exact even within one millisecond.
+let clock = 0;
+const withdrawnAt = new Map(); // segment id -> counter value
+const withdrawnSince = (id, since) => (withdrawnAt.get(id) || 0) > since;
+/** Delete every whole-episode file that contains any of these parts, so a withdrawn story is not served inside one. */
+function dropEpisodesWith(gone) {
+  let names = [];
+  try { names = readdirSync(DIR).filter((f) => /^ep-[a-f0-9]{32}\.json$/.test(f)); } catch { return; }
+  for (const name of names) {
+    let ids = null;
+    try { ids = JSON.parse(readFileSync(path.join(DIR, name), 'utf8')).ids; } catch { /* unreadable: treated like one made before parts were recorded */ }
+    // A file made before its parts were recorded cannot be shown to be free of this one.
+    if (!Array.isArray(ids) || ids.some((id) => gone.has(id))) dropEpisode(name.slice(3, 35));
+  }
+}
+
 /**
  * One continuous audio file for a list of segments (the downloadable podcast episode).
  * Built from the same per-segment audio the player uses, so nothing is voiced twice.
@@ -276,14 +305,16 @@ export async function episodeFor(segments, gapSeconds = 0.45) {
   const mode = ttsMode();
   const p = PROVIDERS[mode];
   if (!p.ext || !segments.length) return null;
-  const key = crypto.createHash('sha256').update(mode + '|' + segments.map((s) => s.id).join(',')).digest('hex').slice(0, 32);
+  const key = episodeKey(segments, mode);
   const file = path.join(DIR, `ep-${key}.${p.ext}`);
   const metaFile = path.join(DIR, `ep-${key}.json`);
   try {
     const [buf, meta] = await Promise.all([readFile(file), readFile(metaFile, 'utf8')]);
-    return { buf, ext: p.ext, mime: p.mime, ...JSON.parse(meta) };
+    const { seconds, chapters } = JSON.parse(meta);
+    return { buf, ext: p.ext, mime: p.mime, seconds, chapters };
   } catch { /* build it */ }
   if (inflight.has('ep-' + key)) return inflight.get('ep-' + key);
+  const startedAt = ++clock;
   const job = (async () => {
     const chapters = [];
     let seconds = 0;
@@ -325,7 +356,14 @@ export async function episodeFor(segments, gapSeconds = 0.45) {
       await rename(file + '.tmp', file);
     }
     const meta = { seconds: Math.round(seconds * 10) / 10, chapters };
-    await writeFile(metaFile, JSON.stringify(meta));
+    // `ids` is kept beside the timings so the file can be found again when one of its parts is withdrawn.
+    await writeFile(metaFile, JSON.stringify({ ...meta, ids: segments.map((s) => s.id) }));
+    // A part was withdrawn (a story corrected or removed) while this was being put together:
+    // the finished file would carry it, so it is not kept and not served.
+    if (segments.some((s) => withdrawnSince(s.id, startedAt))) {
+      dropEpisode(key);
+      throw new Error('segment audio unavailable');
+    }
     pruneEpisodes();
     return { buf, ext: p.ext, mime: p.mime, ...meta };
   })().finally(() => inflight.delete('ep-' + key));
@@ -357,13 +395,20 @@ function stripId3(buf) {
 }
 
 // ---- housekeeping -------------------------------------------------------------------
-/** Delete one cached audio file (story removed, corrected or expired). */
-export function deleteAudio(id) {
-  texts.delete(id);
-  durations.delete(id);
-  if (!ID_RE.test(id)) return false;
+/**
+ * Delete cached audio (story removed, corrected or expired): one id, or all of a story's parts
+ * at once, so the episode files are looked through once for the whole batch.
+ */
+export function deleteAudio(idOrIds) {
+  const all = Array.isArray(idOrIds) ? idOrIds : [idOrIds];
+  for (const id of all) { texts.delete(id); durations.delete(id); }
+  const ids = all.filter((id) => ID_RE.test(id));
+  if (!ids.length) return false;
+  for (const id of ids) { withdrawnAt.delete(id); withdrawnAt.set(id, ++clock); } // each part keeps its own mark: a build in progress checks it
+  while (withdrawnAt.size > 5000) withdrawnAt.delete(withdrawnAt.keys().next().value);
+  dropEpisodesWith(new Set(ids));
   let removed = false;
-  for (const ext of Object.keys(AUDIO_MIME)) { try { unlinkSync(path.join(DIR, `${id}.${ext}`)); removed = true; } catch { /* not there */ } }
+  for (const id of ids) for (const ext of Object.keys(AUDIO_MIME)) { try { unlinkSync(path.join(DIR, `${id}.${ext}`)); removed = true; } catch { /* not there */ } }
   if (removed) saveDurations();
   return removed;
 }

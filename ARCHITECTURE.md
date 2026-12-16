@@ -130,6 +130,20 @@ relies on that cookie to change something must also come from one of the app's o
 (`Sec-Fetch-Site: same-origin`, or a matching `Origin` on older browsers); the admin script's
 `X-Admin-Token` header needs neither. Guesses at the token share the sign-in limiter.
 
+## Podcast feed
+
+`src/podcast.js` serves the Listen briefing as a private RSS feed, so it plays in any podcast app
+and in the car without a native app.
+
+| Need | How it works |
+| --- | --- |
+| No sign-in | Podcast apps cannot sign in, so the address carries a token: whose feed it is, signed with a key of its own (`feedToken` in `src/auth.js`). `/api/podcast` hands a signed-in reader their address. Revoking an invite ends its feed; changing `ACCESS_CODE` or `SESSION_SECRET` replaces every address. |
+| Personal | The address also carries the reader's settings (topics, interests, length, time zone), so the episode is their edition. Stories already read in the app are not left out. |
+| One episode a day | Nothing is voiced when an app checks the feed. The first download of the day builds the episode from the same per-story audio the app plays, and from then on that day's address always returns that exact file: a podcast app downloads in pieces, and the pieces must come from one file. The edition in the app keeps updating. |
+| Corrections and removals | Deleting a story's audio (correction, story or publisher removal, expiry) also deletes every whole-episode file that contains it, and drops those episodes from every feed. If it was today's, the feed offers a new version with a new id, built without the withdrawn text. A copy already downloaded to someone's phone cannot be recalled. |
+| Not for directories | The feed sets `itunes:block` and `podcast:locked`, and every response is `private`. |
+| Cost | A podcast app downloads daily whether or not anyone listens. Stories are voiced once and shared, the short personal introduction once per reader per day, and `TTS_DAILY_CHAR_LIMIT` caps the day. `PODCAST_FEED=off` switches the feed off. |
+
 ## Access
 
 | Need | How it works |
@@ -138,6 +152,7 @@ relies on that cookie to change something must also come from one of the app's o
 | Personal invite codes | `npm run admin -- invite "Name"` makes a 12-character code for one person (`src/invites.js`). It is shown once; `data/invites.json` holds only a SHA-256 hash, and guesses at the sign-in form are rate limited. |
 | Sessions | A signed cookie. The owner's is `expiry.mac`; an invited reader's is `expiry.inviteId.mac`, so the signature covers whose session it is. Every request checks that the invite is still active. |
 | Withdrawing one person | `npm run admin -- revoke-invite <id>`: their sessions stop on the next request and the code no longer signs in. An edition already saved on their device for offline reading stays there. |
+| Signing keys | Sessions, the editor console's session and feed addresses are each signed with their own key, made from a random secret plus the code it guards (`serverSecret` in `src/auth.js`): `SESSION_SECRET`, or 32 random bytes kept in `DATA_DIR/server-secret`. No key rests on a code alone, so a cookie or a feed address cannot be used to guess the code offline. |
 | Withdrawing everyone | Change `ACCESS_CODE` or `SESSION_SECRET` and restart: every session ends. Invite codes stay valid, so invited readers sign in again with the same code. |
 | Who opened it | `npm run admin -- invites` lists each invite with the last time its reader opened an edition and the days they did. Which stories anyone read is never recorded. |
 

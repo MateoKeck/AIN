@@ -24,7 +24,7 @@ const ctx = {
   story: (id) => state.stories.get(id),
   notice: () => state.edition?.notice || null,
   inEpisode: (id) => !state.rundown || state.rundown.segments.some((s) => s.storyId === id),
-  openStory, switchTab, toast, openSaved, skipIds,
+  openStory, switchTab, toast, openSaved, skipIds, openPodcast,
 };
 const reader = createReader(ctx);
 const listen = createListen($('view-listen'), ctx);
@@ -315,6 +315,44 @@ async function openAbout() {
       ? h('ul', { class: 'source-list' }, sources.map((s) => h('li', {}, s.url ? extLink(s.url, s.name) : h('strong', {}, s.name), s.license ? h('span', { class: 'license' }, ' · ', s.licenseUrl ? extLink(s.licenseUrl, s.license) : s.license) : null)))
       : h('p', { class: 'muted' }, 'No authorized sources are enabled yet.'));
   } catch { body.lastChild.replaceWith(h('p', { class: 'muted' }, 'Could not load the source list.')); }
+}
+
+// ---- the briefing in a podcast app ---------------------------------------------
+async function openPodcast() {
+  const body = $('podcastBody');
+  const say = (text) => body.replaceChildren(h('p', {}, text));
+  body.replaceChildren(h('p', { class: 'loading' }, 'Getting your feed address…'));
+  $('podcastDialog').showModal();
+  let tz = '';
+  try { tz = Intl.DateTimeFormat().resolvedOptions().timeZone || ''; } catch { /* default */ }
+  let info;
+  try { info = await api('/api/podcast?' + prefs.query(undefined, { tz, length: prefs.get().length })); }
+  catch { return say('Could not get your feed address. Check your connection and try again.'); }
+  if (!info.available) {
+    return say(info.reason === 'off'
+      ? 'The podcast feed is switched off on this server.'
+      : 'There is no episode file to follow yet: this server has no narration voice, so your device reads the briefing aloud instead.');
+  }
+  const address = location.origin + info.feed;
+  const field = h('input', { id: 'podcastUrl', type: 'text', readonly: true, value: address, onfocus: (e) => e.target.select() });
+  const copy = async () => {
+    try { await navigator.clipboard.writeText(address); toast('Feed address copied.'); }
+    catch { field.focus(); field.select(); toast('Select the address and copy it.'); }
+  };
+  body.replaceChildren(
+    h('p', {}, `One episode a day, made from your own edition, in any podcast app: on your phone, on a speaker or in the car. It ends when the day’s stories end.`),
+    h('label', { class: 'field', for: 'podcastUrl' }, 'Your private feed address', field),
+    h('div', { class: 'sheet-actions' }, h('button', { type: 'button', class: 'primary', onclick: copy }, 'Copy address')),
+    h('h3', {}, 'How to add it'),
+    h('ul', { class: 'legend' },
+      h('li', {}, h('span', {}, 'Apple Podcasts: '), 'Library, then the ⋯ menu, then “Follow a Show by URL”.'),
+      h('li', {}, h('span', {}, 'Overcast: '), 'the + button, then “Add URL”.'),
+      h('li', {}, h('span', {}, 'Pocket Casts: '), 'paste the address into Search.')),
+    h('h3', {}, 'Good to know'),
+    h('ul', { class: 'plain-list' },
+      h('li', {}, 'The address is your key. Anyone who has it can hear your briefing, so keep it to yourself.'),
+      h('li', {}, 'It carries your topics and briefing length as they are now. If you change them, come back here for a new address.'),
+      h('li', {}, 'The day’s episode is fixed when your podcast app first downloads it. The edition here keeps updating through the day.')));
 }
 
 // ---- start --------------------------------------------------------------------

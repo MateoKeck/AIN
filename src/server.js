@@ -11,7 +11,7 @@ import { refresh, getState, takeDownStory, recluster } from './pipeline.js';
 import { parseProfile, editionFor, rundownFor, feedFor } from './editions.js';
 import { audioFor, ttsUsage, AUDIO_MIME, episodeFor } from './tts.js';
 import { llmEnabled } from './llm.js';
-import { authRequired, signIn, sessionCookie, clearCookie, sessionOf, allowAttempt, clearAttempts, adminEnabled, validAdmin, adminCookie, clearAdminCookie, validAdminSession, deviceId, deviceCookie } from './auth.js';
+import { authRequired, signIn, sessionCookie, clearCookie, sessionOf, allowAttempt, clearAttempts, adminEnabled, validAdmin, adminCookie, clearAdminCookie, validAdminSession, deviceId, deviceCookie, feedToken, feedOwner } from './auth.js';
 import { dropPublisher } from './pipeline.js';
 import { invalidateEditions } from './editions.js';
 import { correctStory, restoreStory, removedStories, removePublisher, unblockPublisher, libraryStats, listStories, storyDetail, blockedPublishers } from './library.js';
@@ -20,6 +20,7 @@ import { BRAND } from './brand.js';
 import { imageFor, dropImagesOf } from './images.js';
 import { dataState, dropDataGroup, DATA_SOURCES } from './datadesk.js';
 import { createInvite, revokeInvite, listInvites, noteOpened, inviteName } from './invites.js';
+import { podcastFeed, podcastEpisode, podcastChapters, podcastAvailable, podcastEnabled, feedQuery } from './podcast.js';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'public');
 const PORT = Number(process.env.PORT || 3000);
@@ -151,6 +152,67 @@ async function login(req, res) {
   return json(req, res, 200, { ok: true }, { 'set-cookie': sessionCookie(secureCookies(req), Date.now(), who.invite) });
 }
 
+// Where this app is reached from outside, for the absolute addresses a podcast feed needs.
+// PUBLIC_URL settles it; otherwise it is read from the request, and a Host header that is not a
+// plain host name is not repeated back.
+/**
+ * PUBLIC_URL as an origin the rest of the server can rely on, or '' when it is not one. Parsed
+ * the way a browser would, so a port out of range or a broken host is refused here rather than
+ * failing later; only http(s), no sign-in part, path, query or fragment. A trailing slash is fine.
+ */
+export function cleanPublicUrl(value) {
+  const v = String(value || '').trim();
+  if (!/^https?:\/\/[^\s/?#@\\]+\/*$/i.test(v)) return '';
+  let u;
+  try { u = new URL(v); } catch { return ''; }
+  if (!/^https?:$/.test(u.protocol) || !u.hostname || u.username || u.password || !/^\/*$/.test(u.pathname) || u.search || u.hash) return '';
+  return u.origin; // lower-case host, default port dropped: the form a browser's Origin header takes
+}
+const PUBLIC_URL = cleanPublicUrl(process.env.PUBLIC_URL);
+/** What to tell the operator at startup when PUBLIC_URL was set but cannot be used. */
+export const publicUrlWarning = (value = process.env.PUBLIC_URL) => (String(value || '').trim() && !cleanPublicUrl(value)
+  ? 'PUBLIC_URL is set but not used: it must be only a scheme and a host, with a port if needed, like https://news.example.com (no path, query, sign-in part or spaces). Podcast feed addresses and the same-site check fall back to the address each request arrives at.'
+  : '');
+export function publicOrigin(req, fixed = PUBLIC_URL) {
+  if (fixed) return fixed;
+  const host = String(req.headers.host || '');
+  const ok = /^[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:\d{1,5})?$/i.test(host) || /^\[[0-9a-f:]+\](:\d{1,5})?$/i.test(host);
+  // Read as it is for cookies: a wrong guess here only produces a feed address that does not load.
+  return `${requestScheme(req, true)}://${ok ? host : `localhost:${PORT}`}`;
+}
+
+const PODCAST_PATH = /^\/podcast\/([a-z0-9]{5,10}\.[A-Za-z0-9_-]{32})\/(?:(feed\.xml)|episode\/(\d{4}-\d{2}-\d{2})-(\d{1,4})\.(mp3|m4a|json))$/;
+/**
+ * The private podcast feed. There is no session here (podcast apps cannot sign in): the token in
+ * the address says whose feed it is. A wrong, revoked or switched-off feed is simply not found.
+ */
+async function handlePodcast(req, url, res, [, token, isFeed, date, version, ext]) {
+  const owner = podcastEnabled() ? feedOwner(token) : null;
+  if (!owner) return send(req, res, 404, { 'content-type': 'text/plain' }, 'Not found');
+  const profile = parseProfile(url.searchParams);
+  const who = owner.invite || 'owner';
+  const origin = publicOrigin(req);
+  if (isFeed) {
+    const body = await podcastFeed({ who, profile, base: `${origin}/podcast/${token}`, origin });
+    return send(req, res, 200, { 'content-type': 'application/rss+xml; charset=utf-8', 'cache-control': 'private, max-age=900' }, body);
+  }
+  const v = Number(version);
+  if (ext === 'json') {
+    const chapters = podcastChapters({ who, profile, date, v });
+    return chapters ? send(req, res, 200, { 'content-type': 'application/json+chapters', 'cache-control': 'private, max-age=3600' }, JSON.stringify(chapters)) : send(req, res, 404, { 'content-type': 'text/plain' }, 'Not found');
+  }
+  try {
+    const ep = await podcastEpisode({ who, profile, date, v });
+    if (!ep || ep.ext !== ext) return send(req, res, 404, { 'content-type': 'text/plain' }, 'Not found');
+    if (ep.fresh && owner.invite) noteOpened(owner.invite); // their app fetched today's briefing
+    // The address names one fixed file (day and version), so it can be kept; "private" keeps it out of shared caches.
+    return sendAudio(req, res, ep.buf, ep.mime, { 'cache-control': 'private, max-age=86400' });
+  } catch (e) {
+    if (e.code !== 'BUDGET') console.warn(`[podcast] could not build the episode: ${e.message}`);
+    return send(req, res, 503, { 'content-type': 'text/plain', 'retry-after': '3600' }, e.code === 'BUDGET' ? 'Daily voice budget reached' : 'Voice service unavailable');
+  }
+}
+
 function sendAudio(req, res, buf, mime = 'audio/mpeg', extra = {}) {
   // Segment audio is content-addressed, so it can be cached forever; callers (the daily episode) may override.
   const headers = { 'content-type': mime, 'accept-ranges': 'bytes', 'cache-control': 'private, max-age=31536000, immutable', ...extra };
@@ -201,6 +263,12 @@ async function handleApi(req, url, res, session) {
   }
   if (p === '/api/rundown') return json(req, res, 200, await rundownFor(parseProfile(url.searchParams)));
   if (p === '/api/feed') return json(req, res, 200, await feedFor(parseProfile(url.searchParams)));
+  if (p === '/api/podcast') {
+    // This reader's own feed address, with their current settings in it. The app adds the site's address.
+    if (!podcastEnabled()) return json(req, res, 200, { available: false, reason: 'off' });
+    if (!podcastAvailable()) return json(req, res, 200, { available: false, reason: 'no-voice' });
+    return json(req, res, 200, { available: true, feed: `/podcast/${feedToken(session.invite)}/feed.xml?${feedQuery(parseProfile(url.searchParams))}` });
+  }
   if (p === '/api/episode') {
     // The whole briefing as ONE audio file (download, or play in any podcast app).
     const rundown = await rundownFor(parseProfile(url.searchParams));
@@ -235,11 +303,13 @@ async function handleApi(req, url, res, session) {
  * and older ones send Origin on anything that is not a plain GET. A request that says neither is
  * not from a page of ours.
  */
-export function sameOrigin(req, trustProxy = TRUST_PROXY) {
+export function sameOrigin(req, trustProxy = TRUST_PROXY, fixed = PUBLIC_URL) {
   const site = req.headers['sec-fetch-site'];
   if (site) return site === 'same-origin';
   const origin = req.headers.origin;
   if (!origin || !req.headers.host) return false;
+  // With PUBLIC_URL set, that is the app's origin, whatever this request's own headers say.
+  if (fixed) { try { return new URL(origin).origin === new URL(fixed).origin; } catch { return false; } }
   // An origin is scheme, host and port: http://app.example is not the https app at app.example.
   // The scheme is worked out as it is for cookies, except that here the proxy's header is
   // believed only with TRUST_PROXY, like X-Forwarded-For.
@@ -379,6 +449,8 @@ export const server = http.createServer(async (req, res) => {
     if (req.method === 'POST' && p === '/api/login') return await login(req, res);
     if (p.startsWith('/api/admin/')) return await handleAdmin(req, url, res);
     if (req.method !== 'GET' && req.method !== 'HEAD') return send(req, res, 405, { allow: 'GET, HEAD' }, 'Method not allowed');
+    const podcast = PODCAST_PATH.exec(p);
+    if (podcast) return await handlePodcast(req, url, res, podcast);
     if (p === '/logout') return send(req, res, 302, { location: '/login', 'set-cookie': clearCookie() }, '');
     if (p === '/login' && !authRequired()) return send(req, res, 302, { location: '/' }, '');
     const session = sessionOf(req.headers.cookie);
@@ -402,6 +474,7 @@ export function start(port = PORT, host = HOST) {
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   start().then(() => {
     console.log(`${BRAND.name} running at http://localhost:${PORT}`);
+    if (publicUrlWarning()) console.warn(publicUrlWarning());
     console.log(authRequired() ? 'Private access: sign-in with ACCESS_CODE is required.' : 'No ACCESS_CODE set: reachable from this computer only. Set ACCESS_CODE to share it.');
     console.log(`Sources: ${ACTIVE_SOURCES.length} authorized, ${SOURCES.length - ACTIVE_SOURCES.length} disabled pending permission. Writer: ${llmEnabled() ? 'Claude' : 'extractive (no ANTHROPIC_API_KEY)'}. Voice: ${ttsUsage().label}.`);
     refresh().then(() => {

@@ -325,6 +325,9 @@ dialog menu { display: flex; justify-content: flex-end; align-items: center; gap
 .ch-actions { display: flex; align-items: center; gap: 12px; flex: none; }
 .chapters.compact .ch-title { font-size: 14.5px; }
 .chapters.compact .ch-main { padding: 9px 0; }
+.ep-follow { margin: 14px 0 0; text-align: center; }
+.plain-list { margin: 0 0 6px; padding-left: 18px; }
+.plain-list li { margin-bottom: 6px; }
 .ep-foot { margin: 18px 0 0; font: 12.5px/1.5 var(--sans); color: var(--muted); }
 
 /* ---- Watch ---- */
