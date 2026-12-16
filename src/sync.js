@@ -17,7 +17,7 @@ import { readFileSync, writeFileSync, renameSync, mkdirSync } from 'node:fs';
 import path from 'node:path';
 import { DATA_DIR } from './paths.js';
 import { STORY_ID } from './editions.js';
-import { onWithdrawn, onLive } from './library.js';
+import { onWithdrawn } from './library.js';
 import { inviteActive, invitesLoaded } from './invites.js';
 
 const FILE = path.join(DATA_DIR, 'sync.json');
@@ -29,19 +29,20 @@ export const SYNC = {
   maxGone: 300,
   maxBodyBytes: 400000,   // one request: about 100 saved stories with room to spare
   maxHeld: 1000,          // stories a device has but did not send ([id, asOf] each), checked against editors' removals only
-  maxWithdrawn: 5000,     // editors' removals remembered one by one, in each of the two lists; never forgotten by age (see pruneSync for what happens beyond this)
+  maxWithdrawn: 5000,     // editors' removals remembered one by one; never forgotten by age (see pruneSync for what happens beyond this)
   retryMs: 5000,          // a save that failed is tried again after this long
 };
 const WORD = /^[a-z][a-z-]{0,19}$/;
 
-// readers: one copy per reader. withdrawn: stories an editor removed (id -> when), kept apart
-// from any reader's copy so the removal holds for every device, whenever it next visits.
-// before: stories that were removed and are published again (id -> when they were removed):
-// a copy of the text as it was by then is still refused, a save of the new text is not.
+// readers: one copy per reader.
+// withdrawn: stories an editor removed (id -> when, by this server's clock), kept apart from any
+// reader's copy. It refuses every copy of the text as it stood by then, on every device and
+// whenever it turns up. If the story is published again, the new text is newer than the
+// removal and can be saved; the old text stays refused.
 // floor: removals up to this time are no longer listed one by one (there were more than
 // maxWithdrawn), so a copy of a text that old is not taken from a device any more.
-// All three are the server's own times, and are compared with the server's stamp on a copy.
-const empty = () => ({ readers: {}, withdrawn: {}, before: {}, floor: 0 });
+// Both are compared with the server's own stamp on a copy (`asOf`), never with a device's clock.
+const empty = () => ({ readers: {}, withdrawn: {}, floor: 0 });
 let db = empty();
 const plain = (o) => !!o && typeof o === 'object' && !Array.isArray(o);
 const whole = (n) => (Number.isFinite(n) && n > 0 ? Math.floor(n) : 0);
@@ -62,7 +63,7 @@ function shape(saved) {
   if (!plain(saved)) return null;
   const readers = plain(saved.readers) ? Object.entries(saved.readers).map(([k, d]) => [k, READER.test(k) ? readerFrom(d) : null]).filter(([, d]) => d) : [];
   const times = (o) => Object.fromEntries(plain(o) ? Object.entries(o).filter(([id, at]) => STORY_ID.test(id) && Number.isFinite(at)) : []);
-  return { readers: Object.fromEntries(readers), withdrawn: times(saved.withdrawn), before: times(saved.before), floor: whole(saved.floor) };
+  return { readers: Object.fromEntries(readers), withdrawn: times(saved.withdrawn), floor: whole(saved.floor) };
 }
 // Only a missing file is a first run. One that is there but cannot be read or understood is
 // set aside under another name, never written over: it may hold every reader's copy and every
@@ -203,49 +204,60 @@ export function syncMerge(key, incoming, now = Date.now()) {
   for (const [id, at] of Object.entries(cleanGone(body.gone, now))) if (!(gone[id] >= at)) gone[id] = at;
   const saved = { ...doc.saved };
   const list = Array.isArray(body.saved) ? body.saved : [];
-  // Stories the device has but that are not merged: any beyond what one request may carry, any
-  // saved so long ago that an editor's removal of it may no longer be on record, and those the
-  // device only named (`held`). They are checked against editors' removals, nothing else.
+  // An editor's removal applies to a text, not to a name: a copy is refused when its text is no
+  // newer than the story's removal. Which text a copy is comes from the server's own stamp on
+  // it (`asOf`), so this does not depend on any device's clock, and a story that is published
+  // again can be saved in its new text while the old one stays refused. It is kept apart from
+  // the reader's own removals (`gone`), which a later save may undo.
+  const editorial = (id, asOf) => db.withdrawn[id] >= asOf;
+  const refused = new Set();
+  // Stories the device has that are not merged: any beyond what one request may carry, any
+  // whose text is so old that its removal may no longer be on record, any that cannot be
+  // stored, and those the device only named (`held`). id -> savedAt, or null if not given.
   const unmerged = new Map();
-  // An editor's removal, named apart from the reader's own removals. Two cases: the story is
-  // down now (any copy goes), or it was down and is published again (a copy of the text as it
-  // was by then goes). Which text a copy is comes from the server's own stamp on it (`asOf`),
-  // so none of this depends on the device's clock.
-  const withdrawn = new Set();
-  const editorial = (id, asOf) => Object.hasOwn(db.withdrawn, id) || db.before[id] >= asOf;
-  // unmerged: id -> [asOf, savedAt or null]
-  const mention = (id, asOf, savedAt) => { if (typeof id === 'string' && STORY_ID.test(id)) unmerged.set(id, [stampOf(asOf, now), Number.isFinite(savedAt) ? savedAt : null]); };
+  const mention = (id, asOf, savedAt) => {
+    if (typeof id !== 'string' || !STORY_ID.test(id)) return;
+    if (editorial(id, stampOf(asOf, now))) refused.add(id);
+    else unmerged.set(id, Number.isFinite(savedAt) ? savedAt : null);
+  };
   for (const raw of list.slice(0, SYNC.maxSaved * 2)) {
     const e = cleanSaved(raw, now);
     if (!e) { if (plain(raw)) mention(raw.id, raw.asOf, raw.savedAt); continue; } // not storable (too big, no headline), but still checked against editors' removals
-    if (editorial(e.id, e.asOf)) { withdrawn.add(e.id); continue; }
-    if (db.floor > 0 && e.asOf <= db.floor && !Object.hasOwn(saved, e.id)) { unmerged.set(e.id, [e.asOf, e.savedAt]); continue; }
-    if (!(saved[e.id]?.savedAt >= e.savedAt)) saved[e.id] = e;
+    if (editorial(e.id, e.asOf)) { refused.add(e.id); continue; }
+    const have = Object.hasOwn(saved, e.id) ? saved[e.id] : null;
+    const haveAsOf = have ? have.asOf || 0 : -1;
+    // Past the floor a removal may no longer be listed: such a text is taken only if it is the one already kept here.
+    if (db.floor > 0 && e.asOf <= db.floor && haveAsOf !== e.asOf) { if (haveAsOf < e.asOf) unmerged.set(e.id, e.savedAt); else saved[e.id] = { ...have, savedAt: Math.max(have.savedAt, e.savedAt) }; continue; }
+    // Two copies of one story: the newer text is kept, and counts as saved when it was last saved anywhere.
+    if (!have) saved[e.id] = e;
+    else if (e.asOf > haveAsOf || (e.asOf === haveAsOf && e.savedAt > have.savedAt)) saved[e.id] = { ...e, savedAt: Math.max(have.savedAt, e.savedAt) };
+    else if (e.savedAt > have.savedAt) saved[e.id] = { ...have, savedAt: e.savedAt };
   }
   for (const raw of list.slice(SYNC.maxSaved * 2)) if (plain(raw)) mention(raw.id, raw.asOf, raw.savedAt);
   // `held`: [id, asOf] for each story the device keeps but did not send.
   for (const h of Array.isArray(body.held) ? body.held.slice(0, SYNC.maxHeld) : []) if (Array.isArray(h)) mention(h[0], h[1], null);
-  for (const [id, [asOf]] of unmerged) if (editorial(id, asOf)) { withdrawn.add(id); unmerged.delete(id); }
-  for (const id of withdrawn) gone[id] = now;
-  // Removed after it was saved: it stays removed. Saved again after it was removed: it stays saved.
+  // The reader's own removals. Removed after it was saved: it stays removed. Saved again after it was removed: it stays saved.
   for (const id of Object.keys(saved)) if (gone[id] >= saved[id].savedAt) delete saved[id];
-  // An editor's removal is not the reader's to undo: whenever the device saved it, and whether
-  // or not this copy ever held it, the story is dropped and the device is told it is gone.
-  for (const [id, e] of Object.entries(saved)) if (editorial(id, e.asOf || 0)) { delete saved[id]; gone[id] = now; withdrawn.add(id); }
+  // Nothing an editor removed stays in the copy, however it got there.
+  for (const [id, e] of Object.entries(saved)) if (editorial(id, e.asOf || 0)) { delete saved[id]; refused.add(id); }
   const newest = Object.values(saved).sort((a, b) => b.savedAt - a.savedAt);
   doc.saved = Object.fromEntries(newest.slice(0, SYNC.maxSaved).map((e) => [e.id, e]));
+  // What the device is told to drop: the copies it offered that an editor removed. A story it
+  // offered in an old text while this copy holds the new one is not in this list; the device
+  // takes the new text from `saved`.
+  const withdrawn = [...refused].filter((id) => !Object.hasOwn(doc.saved, id));
   // More than fit: the older ones are not kept here, and the device is told which. That covers
   // every story it sent that is neither carried nor removed, the unmerged ones included. (A
   // device keeps its own copy of anything that was not removed, whether or not it is named here.)
   const over = [...new Set([
     ...newest.slice(SYNC.maxSaved).map((e) => e.id),
-    ...[...unmerged].filter(([id, [, savedAt]]) => !Object.hasOwn(doc.saved, id) && !(savedAt !== null && gone[id] >= savedAt)).map(([id]) => id),
+    ...[...unmerged].filter(([id, savedAt]) => !Object.hasOwn(doc.saved, id) && !refused.has(id) && !(savedAt !== null && gone[id] >= savedAt)).map(([id]) => id),
   ])];
   doc.gone = Object.fromEntries(Object.entries(gone).filter(([, at]) => at >= cutoff).sort((a, b) => b[1] - a[1]).slice(0, SYNC.maxGone));
   doc.at = now;
   db.readers[key] = doc;
   touch();
-  return { on: true, ...view(doc), ...(over.length ? { over } : {}), ...(withdrawn.size ? { withdrawn: [...withdrawn] } : {}) };
+  return { on: true, ...view(doc), ...(over.length ? { over } : {}), ...(withdrawn.length ? { withdrawn } : {}) };
 }
 
 /**
@@ -285,53 +297,36 @@ forgetInactive();
 
 /**
  * Stories an editor took down (or whose publisher was removed) leave every reader's saved list
- * here, and each of their devices drops its own copy at its next visit. The removal is also
- * remembered on its own, so a device that was offline, or a copy that never held the story,
- * cannot bring it back later (see syncMerge).
+ * here, and each of their devices drops its own copy at its next visit, when it offers that
+ * copy and is told (`withdrawn`). The removal is remembered on its own, so a device that was
+ * offline, or a copy that never held the story, cannot bring that text back later (see
+ * syncMerge). It is not written into the reader's own removals: those go by the devices'
+ * clocks, and a story published again must stay saveable whatever a device's clock says.
  */
 export function withdrawSaved(ids, now = Date.now()) {
   let n = 0;
   for (const id of ids) if (STORY_ID.test(id)) db.withdrawn[id] = now;
   for (const doc of Object.values(db.readers)) {
     if (doc.stoppedAt) continue;
-    for (const id of ids) if (Object.hasOwn(doc.saved, id)) { delete doc.saved[id]; doc.gone[id] = now; doc.at = now; n++; }
+    for (const id of ids) if (Object.hasOwn(doc.saved, id) && !((doc.saved[id].asOf || 0) > now)) { delete doc.saved[id]; doc.at = now; n++; }
   }
   if (ids.length) { pruneSync(now); flushSync(); }
   return n;
 }
 onWithdrawn((ids) => withdrawSaved(ids));
 
-/**
- * The newsroom is publishing these stories now. One that was withdrawn is no longer down: it
- * can be saved again. When it was removed is kept, so a copy saved before then (the text an
- * editor took down, or one that still carries a removed publisher's words) stays refused.
- */
-export function publishedAgain(ids) {
-  let n = 0;
-  for (const id of ids) {
-    if (!Object.hasOwn(db.withdrawn, id)) continue;
-    db.before[id] = Math.max(db.before[id] || 0, db.withdrawn[id]);
-    delete db.withdrawn[id];
-    n++;
-  }
-  if (n) touch();
-  return n;
-}
-onLive(publishedAgain);
-
 /** Upkeep: a "stopped" marker has done its job once every device has had time to see it. */
 export function pruneSync(now = Date.now()) {
   for (const [key, doc] of Object.entries(db.readers)) if (doc.stoppedAt && now - doc.stoppedAt > SYNC.goneDays * 86400000) { delete db.readers[key]; touch(); }
   // An editor's removal is never forgotten because time passed: a device can stay away for any
   // length of time. The list is still bounded. Beyond maxWithdrawn the oldest entries go, and
-  // `floor` remembers up to when: a story saved by then is no longer taken from a device that
+  // `floor` remembers up to when: a text from by then is no longer taken from a device that
   // offers it (syncMerge), since its removal may be one of those no longer listed.
-  for (const list of ['withdrawn', 'before']) {
-    const all = Object.entries(db[list]);
-    if (all.length <= SYNC.maxWithdrawn) continue;
+  const all = Object.entries(db.withdrawn);
+  if (all.length > SYNC.maxWithdrawn) {
     all.sort((a, b) => b[1] - a[1]);
     db.floor = Math.max(db.floor || 0, all[SYNC.maxWithdrawn][1]);
-    db[list] = Object.fromEntries(all.slice(0, SYNC.maxWithdrawn));
+    db.withdrawn = Object.fromEntries(all.slice(0, SYNC.maxWithdrawn));
     touch();
   }
 }
