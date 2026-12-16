@@ -14,12 +14,42 @@ export const prefs = {
     if (!p.topics) { const old = get('daily-edition:topics', null); if (Array.isArray(old)) p.topics = old; } // carry over the earlier setting
     return p;
   },
-  set(patch) { const p = { ...this.get(), ...patch }; put('de:prefs', p); emit('de:prefs', p); return p; },
+  set(patch) {
+    const before = this.get();
+    const p = { ...before, ...patch };
+    put('de:prefs', p);
+    // When they last changed, so that across devices the most recent change wins (see sync.js).
+    if (JSON.stringify(carried(before)) !== JSON.stringify(carried(p))) syncState.set({ prefsAt: Date.now() });
+    emit('de:prefs', p);
+    return p;
+  },
+  /** Settings arriving from the reader's other device: taken as they are, with the time they were changed there. */
+  adopt(theirs, at) {
+    const before = this.get();
+    const p = { ...before, ...theirs };
+    const changed = JSON.stringify(carried(before)) !== JSON.stringify(carried(p));
+    if (changed) put('de:prefs', p);
+    syncState.set({ prefsAt: at });
+    return changed;
+  },
   /** The part of the profile the server uses to build the edition, rundown and feed. */
   query(p = this.get(), extra = {}) {
     const q = new URLSearchParams({ topics: (p.topics || []).join(','), interests: (p.interests || []).join(','), general: p.general, ...extra });
     return q.toString();
   },
+};
+
+// ---- Sync across devices (opt-in; see sync.js) ------------------------------
+// The settings that follow a reader to their other devices. The colour theme stays per device.
+export const CARRIED = ['topics', 'interests', 'described', 'general', 'count', 'visual', 'autoplay', 'length', 'skipSeen', 'speed', 'onboarded'];
+export const carried = (p) => Object.fromEntries(CARRIED.map((k) => [k, p[k]]));
+// on: this device takes part. who: the tag of the reader who switched it on here (the browser's
+// storage outlives a sign-in, so "on" alone would let the next person to sign in sync as the
+// last). since: when it was switched on here. prefsAt: when the settings last changed.
+// gone: saved stories removed here (id -> when), so another device does not bring them back.
+export const syncState = {
+  get() { return { on: false, who: null, since: 0, prefsAt: 0, gone: {}, heldFrom: 0, ...get('de:sync', {}) }; },
+  set(patch) { const s = { ...this.get(), ...patch }; put('de:sync', s); return s; },
 };
 
 // ---- Overlapping requests ---------------------------------------------------
@@ -90,17 +120,54 @@ export const seen = {
 };
 
 // ---- Saved stories (kept across formats and days) ----------------------------
+// How many stories a device takes before saving another is refused: the same number the server
+// carries for a reader who syncs (SYNC.maxSaved in src/sync.js). Joining devices that hold more
+// between them can leave a device above it; nothing is then deleted to get back under, the
+// extras stay on that device only, and saving is refused until the reader has removed some.
+export const SAVED_MAX = 100;
+const CITED_MAX = 12; // sources kept with a saved story; the server keeps as many
 export const saved = {
   all() { return get('de:saved', {}); },
   has(id) { return !!this.all()[id]; },
   list() { return Object.values(this.all()).sort((a, b) => b.savedAt - a.savedAt); },
   toggle(story) {
     const all = this.all();
-    if (all[story.id]) delete all[story.id];
-    else all[story.id] = { id: story.id, headline: story.headline, summary: story.summary, topics: story.topics, status: story.status, leadSource: story.leadSource, independentSources: story.independentSources, citations: story.citations.map((c) => ({ source: c.source, url: c.url })), savedAt: Date.now() };
+    if (all[story.id]) {
+      delete all[story.id];
+      const gone = { ...syncState.get().gone, [story.id]: Date.now() };
+      const cutoff = Date.now() - 30 * 24 * 3600 * 1000;
+      syncState.set({ gone: Object.fromEntries(Object.entries(gone).filter(([, at]) => at >= cutoff)) });
+    }
+    else if (Object.keys(all).length >= SAVED_MAX) { emit('de:saved-full', { max: SAVED_MAX }); return false; } // full: said out loud, nothing dropped to make room
+    else all[story.id] = { id: story.id, headline: story.headline, summary: story.summary, topics: story.topics, status: story.status, leadSource: story.leadSource, independentSources: story.independentSources, citations: story.citations.slice(0, CITED_MAX).map((c) => ({ source: c.source, url: c.url })), savedAt: Date.now(),
+      // Which text this is, in the server's own time: an editor's removal is checked against it, not against this device's clock.
+      asOf: Number.isFinite(story.asOf) ? story.asOf : Number.isFinite(story.updatedAt) ? story.updatedAt : 0 };
     put('de:saved', all);
     emit('de:saved', { id: story.id, saved: !!all[story.id] });
     return !!all[story.id];
+  },
+  /**
+   * The saved list as agreed with the reader's other devices: `list` is what the server carries,
+   * `gone` what the reader removed on another device and when, `withdrawn` the stories an
+   * editor removed. Says how many stories changed, so their buttons repaint.
+   *
+   * A story on this device leaves it for one reason only: it was removed. One the server does
+   * not carry (no room for it, not sent, or not accepted) stays here as it is. The reader's own
+   * removal gives way to a later save. An editor's does not, and does not depend on this
+   * device's clock: such a story goes whenever it was saved.
+   */
+  replace(list, gone = {}, withdrawn = []) {
+    const before = this.all();
+    const all = Object.fromEntries(list.map((s) => [s.id, s]));
+    const down = new Set(withdrawn);
+    for (const [id, s] of Object.entries(before)) if (!all[id] && !down.has(id) && !(gone[id] >= s.savedAt)) all[id] = s;
+    const changed = [...new Set([...Object.keys(before), ...Object.keys(all)])].filter((id) => !before[id] !== !all[id]);
+    // Nothing to store only if every copy is the same save of the same text: another device may
+    // have sent a newer text of a story this one holds (`asOf`), under the same save time.
+    if (!changed.length && Object.keys(all).every((id) => before[id].savedAt === all[id].savedAt && (before[id].asOf || 0) === (all[id].asOf || 0))) return 0;
+    put('de:saved', all);
+    for (const id of changed) emit('de:saved', { id, saved: !!all[id], synced: true });
+    return changed.length;
   },
 };
 

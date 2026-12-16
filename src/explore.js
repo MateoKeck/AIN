@@ -219,6 +219,18 @@ export function subjectsOf(c) {
   return out;
 }
 
+/** One story by id, for a reader who asked for it by name (from the corrections record). Null when today's newsroom does not hold it. */
+export async function storyFor(id, profile) {
+  const c = getState().assessed.find((x) => x.id === id && x.status !== 'excluded');
+  if (!c) return null;
+  return writeStory({ ...c, matched: interestMatcher(profile?.interests || [])(c), placement: 'lookup' });
+}
+/** Which of these story ids today's newsroom holds. */
+export function heldToday(ids) {
+  const live = new Set(getState().assessed.filter((x) => x.status !== 'excluded').map((x) => x.id));
+  return new Set(ids.filter((id) => live.has(id)));
+}
+
 async function briefing(c) {
   const prompt = `A reader has read the short summary of ONE news event and asked to go deeper. Write a deeper briefing using ONLY the source excerpts below. Rules:
 - "background": 1 or 2 short paragraphs (separated by \\n\\n) of context the excerpts themselves give: who is involved, what led to this.

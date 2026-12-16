@@ -145,6 +145,7 @@ function whyFor(c) {
   if (c.placement === 'more-interest') return `Not in your edition, but it matches an interest you told us about: ${c.matched.join(', ')}.`;
   if (c.placement === 'more-topic') return `More from a topic you follow${TOPIC_LABELS[c.moreTopic] ? ': ' + TOPIC_LABELS[c.moreTopic] : ''}. It ranked below the stories in your edition.`;
   if (c.placement === 'more') return 'Outside the topics you follow. You asked to see more of today’s stories.';
+  if (c.placement === 'lookup') return 'You opened this story yourself. It is not part of your edition.';
   if (c.placement === 'related') return 'Similar to a story you were reading: it names the same people or organizations, or covers the same field.';
   if (c.placement && TOPIC_LABELS[c.placement]) return `From a topic you follow: ${TOPIC_LABELS[c.placement]}.`;
   return null;
@@ -175,6 +176,9 @@ export async function writeStory(c) {
     publishedAt: c.newest,
     firstPublishedAt: Math.min(...c.articles.map((a) => a.publishedAt || c.newest)),
     updatedAt: body.updatedAt,
+    // When the text shown was last put together here, an editor's correction included: what a
+    // saved copy is checked against, and how two copies of one story are told apart (sync.js).
+    asOf: body.asOf ?? body.updatedAt,
     history: body.history,
     correction: body.correction,
     leadSource: l.source,

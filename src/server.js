@@ -11,16 +11,18 @@ import { refresh, getState, takeDownStory, recluster } from './pipeline.js';
 import { parseProfile, editionFor, rundownFor, feedFor } from './editions.js';
 import { audioFor, ttsUsage, AUDIO_MIME, episodeFor } from './tts.js';
 import { llmEnabled } from './llm.js';
-import { authRequired, signIn, sessionCookie, clearCookie, sessionOf, allowAttempt, clearAttempts, adminEnabled, validAdmin, adminCookie, clearAdminCookie, validAdminSession, deviceId, deviceCookie, feedToken, feedOwner } from './auth.js';
+import { authRequired, signIn, sessionCookie, clearCookie, sessionOf, allowAttempt, clearAttempts, adminEnabled, validAdmin, adminCookie, clearAdminCookie, validAdminSession, deviceId, deviceCookie, feedToken, feedOwner, readerTag } from './auth.js';
 import { dropPublisher } from './pipeline.js';
 import { invalidateEditions } from './editions.js';
-import { correctStory, restoreStory, removedStories, removePublisher, unblockPublisher, libraryStats, listStories, storyDetail, blockedPublishers } from './library.js';
+import { correctStory, restoreStory, removedStories, removePublisher, unblockPublisher, libraryStats, listStories, storyDetail, blockedPublishers, correctionsLog } from './library.js';
 import { meter, report as costReport } from './meter.js';
 import { BRAND } from './brand.js';
 import { imageFor, dropImagesOf } from './images.js';
 import { dataState, dropDataGroup, DATA_SOURCES } from './datadesk.js';
-import { createInvite, revokeInvite, listInvites, noteOpened, inviteName } from './invites.js';
-import { moreFor, moreCount, depthFor, MORE_PAGE } from './explore.js';
+import { createInvite, revokeInvite, listInvites, noteOpened, inviteName, invitesUnconfirmed, confirmInvites } from './invites.js';
+import { moreFor, moreCount, depthFor, MORE_PAGE, storyFor, heldToday } from './explore.js';
+import { LIBRARY } from './policy.js';
+import { SYNC, readerKey, syncRead, syncMerge, syncStop, syncForget, forgetInactive } from './sync.js';
 import { STORY_ID } from './editions.js';
 import { podcastFeed, podcastEpisode, podcastChapters, podcastAvailable, podcastEnabled, feedQuery } from './podcast.js';
 
@@ -232,7 +234,9 @@ async function handleApi(req, url, res, session) {
   if (p === '/api/config') {
     // Everything the app shell needs to know about this deployment, in one small request.
     return json(req, res, 200, { brand: BRAND, topics: ACTIVE_TOPICS, voice: { mode: ttsUsage().mode, label: ttsUsage().label }, writer: llmEnabled() ? 'ai' : 'extractive', signOut: authRequired(), reader: session.invite ? inviteName(session.invite) : null,
-      editor: adminEnabled() && !session.invite }); // the owner's own sign-in is shown the way to the editor console
+      editor: adminEnabled() && !session.invite, // the owner's own sign-in is shown the way to the editor console
+      sync: authRequired(), // settings can follow a reader across devices only when the server knows who signed in
+      syncAs: authRequired() ? readerTag(session.invite) : null }); // whose copy that would be, so a device never syncs as someone else
   }
   const image = /^\/api\/image\/([a-f0-9]{24})$/.exec(p);
   if (image) {
@@ -276,6 +280,18 @@ async function handleApi(req, url, res, session) {
     const id = url.searchParams.get('id') || '';
     const depth = STORY_ID.test(id) ? await depthFor(id, parseProfile(url.searchParams)) : null;
     return depth ? json(req, res, 200, depth) : json(req, res, 404, { error: 'That story is no longer in today’s newsroom.' });
+  }
+  if (p === '/api/story') {
+    // One story a reader asked for by id (from the corrections record), as today's newsroom holds it.
+    const id = url.searchParams.get('id') || '';
+    const story = STORY_ID.test(id) ? await storyFor(id, parseProfile(url.searchParams)) : null;
+    return story ? json(req, res, 200, story) : json(req, res, 404, { error: 'That story is no longer in today’s newsroom.' });
+  }
+  if (p === '/api/corrections') {
+    // The public record of what editors changed. `open` says the story can still be read today.
+    const entries = correctionsLog();
+    const held = heldToday(entries.map((e) => e.id).filter(Boolean));
+    return json(req, res, 200, { days: LIBRARY.correctionsDays, entries: entries.map((e) => ({ ...e, open: !!e.id && held.has(e.id) })) });
   }
   if (p === '/api/rundown') return json(req, res, 200, await rundownFor(parseProfile(url.searchParams)));
   if (p === '/api/feed') return json(req, res, 200, await feedFor(parseProfile(url.searchParams)));
@@ -371,6 +387,43 @@ async function adminSession(req, res) {
 // Editorial and cost controls. Off unless ADMIN_TOKEN is set; never reachable with the reader access code alone.
 // Two ways in: the X-Admin-Token header (the admin script), or the editor console's own session
 // cookie, which is only honoured for requests made by our own pages.
+/**
+ * A reader's own copy of their settings and saved stories (src/sync.js). GET reads it; POST is
+ * one device's visit (send, merge, receive); DELETE stops sync and deletes the copy. Changes
+ * must come from one of the app's own pages.
+ */
+async function handleSync(req, res) {
+  const session = sessionOf(req.headers.cookie);
+  if (!session) return json(req, res, 401, { error: 'sign in required' });
+  if (!authRequired()) return json(req, res, 404, { error: 'not available without sign-in' });
+  const key = readerKey(session);
+  // The page says whose copy it means (the tag it was given in /api/config). A tab left open
+  // while someone else signed in on this browser now carries their cookie: what it sends was
+  // meant for the first reader's copy, and must not be read from, merged into or deleted from
+  // the second's. Reading may omit the tag; changing anything may not.
+  const meant = req.headers['x-aina-reader'];
+  const mine = readerTag(session.invite);
+  const other = () => json(req, res, 409, { error: 'This request was made for a different reader.', other: true });
+  if (req.method === 'GET' || req.method === 'HEAD') return meant !== undefined && meant !== mine ? other() : json(req, res, 200, syncRead(key));
+  if (!sameOrigin(req)) return json(req, res, 403, { error: 'cross-site request refused' });
+  if (meant !== mine) return other();
+  if (req.method === 'DELETE') {
+    try { syncStop(key); return json(req, res, 200, { on: false }); }
+    catch (e) { if (e.code === 'STORAGE') return json(req, res, 500, { error: e.message }); throw e; }
+  }
+  if (req.method !== 'POST') return send(req, res, 405, { allow: 'GET, POST, DELETE' }, 'Method not allowed');
+  let body;
+  try { body = JSON.parse(await readBody(req, SYNC.maxBodyBytes)); } catch { return json(req, res, 400, { error: 'bad request' }); }
+  // The body took time to arrive. If the invite was revoked meanwhile, its copy was deleted: this request must not start a new one.
+  const still = sessionOf(req.headers.cookie);
+  if (!still || readerKey(still) !== key) return json(req, res, 401, { error: 'sign in required' });
+  try { return json(req, res, 200, syncMerge(key, body)); }
+  catch (e) {
+    if (e.code === 'FULL') return json(req, res, 507, { error: 'This server cannot keep a copy for another reader.' });
+    throw e;
+  }
+}
+
 async function handleAdmin(req, url, res) {
   if (!adminEnabled()) return json(req, res, 404, { error: 'not found' });
   if (url.pathname === '/api/admin/session') return adminSession(req, res);
@@ -386,16 +439,26 @@ async function handleAdmin(req, url, res) {
     return story ? json(req, res, 200, story) : json(req, res, 404, { error: 'no such story' });
   }
   if (req.method === 'GET' && p === '/api/admin/publishers') return json(req, res, 200, { publishers: publisherList() });
-  if (req.method === 'GET' && p === '/api/admin/invites') return json(req, res, 200, { invites: listInvites(), signInRequired: authRequired() });
+  if (req.method === 'GET' && p === '/api/admin/invites') return json(req, res, 200, { invites: listInvites(), signInRequired: authRequired(), ...(invitesUnconfirmed() ? { unconfirmed: true, note: 'This list was recovered from a damaged file and may be missing people. Once you have checked it, confirm it (npm run admin -- invites-confirm); until then nobody’s synced copy is deleted for not being on it.' } : {}) });
   if (req.method !== 'POST') return json(req, res, 405, { error: 'method not allowed' });
   let body = {};
   try { body = JSON.parse(await readBody(req, 16384) || '{}'); } catch { return json(req, res, 400, { error: 'bad request' }); }
   if (!body || typeof body !== 'object' || Array.isArray(body)) return json(req, res, 400, { error: 'bad request' }); // "null" and "[]" are valid JSON
   // Access: nothing about the stories changes, so no edition is rebuilt.
+  if (p === '/api/admin/invites-confirm') {
+    try {
+      const confirmed = confirmInvites();
+      // The list is the list again: copies that belong to nobody on it go, as they would at a restart.
+      return json(req, res, 200, { ok: true, confirmed, forgotten: forgetInactive() });
+    } catch (e) { if (e.code === 'STORAGE') return json(req, res, 500, { error: e.message }); throw e; }
+  }
   if (p === '/api/admin/invite' || p === '/api/admin/revoke-invite') {
     try {
       if (p === '/api/admin/invite') return json(req, res, 200, { ok: true, ...createInvite(body.name) });
-      return revokeInvite(String(body.id || '')) ? json(req, res, 200, { ok: true }) : json(req, res, 404, { error: 'no such active invite' });
+      // Already revoked (or never there): make sure nothing of theirs is left all the same, in case an earlier deletion never reached the disk.
+      if (!revokeInvite(String(body.id || ''))) { forgetInactive(); return json(req, res, 404, { error: 'no such active invite' }); }
+      syncForget(String(body.id)); // nothing of theirs is kept once their access ends
+      return json(req, res, 200, { ok: true });
     } catch (e) {
       if (e.code === 'INVALID' || e.code === 'FULL') return json(req, res, 400, { error: e.message });
       if (e.code === 'STORAGE') return json(req, res, 500, { error: e.message });
@@ -464,6 +527,7 @@ export const server = http.createServer(async (req, res) => {
     const p = url.pathname;
     if (req.method === 'POST' && p === '/api/login') return await login(req, res);
     if (p.startsWith('/api/admin/')) return await handleAdmin(req, url, res);
+    if (p === '/api/sync') return await handleSync(req, res);
     if (req.method !== 'GET' && req.method !== 'HEAD') return send(req, res, 405, { allow: 'GET, HEAD' }, 'Method not allowed');
     const podcast = PODCAST_PATH.exec(p);
     if (podcast) return await handlePodcast(req, url, res, podcast);

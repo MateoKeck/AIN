@@ -9,6 +9,7 @@
 //   npm run admin -- invite "Name"                 (a personal access code; shown once, here)
 //   npm run admin -- invites                       (who has a code, and when they last opened the app)
 //   npm run admin -- revoke-invite <inviteId>
+//   npm run admin -- invites-confirm               (after a damaged invite file: the recovered list is complete)
 import '../src/env.js';
 
 const [cmd, a, b, c] = process.argv.slice(2);
@@ -31,6 +32,7 @@ const routes = {
   invite: () => call('POST', '/api/admin/invite', { name: a }),
   invites: () => call('GET', '/api/admin/invites'),
   'revoke-invite': () => call('POST', '/api/admin/revoke-invite', { id: a }),
+  'invites-confirm': () => call('POST', '/api/admin/invites-confirm', {}),
 };
 if (!routes[cmd]) { console.error('Commands: ' + Object.keys(routes).join(', ')); process.exit(1); }
 try {

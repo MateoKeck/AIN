@@ -542,3 +542,16 @@ body.stale[data-tab='scroll'] .banner { height: 32px; padding-block: 0; line-hei
 
 @media (prefers-reduced-motion: reduce) { * { scroll-behavior: auto !important; animation: none !important; transition: none !important; } }
 @media print { .appbar, .tabs, .mini, .toast, .story-actions, .colophon button { display: none !important; } body { padding: 0; } }
+
+/* ---- Corrections and changes ---- */
+.change-log { list-style: none; margin: 0; padding: 0; }
+.change-log li { padding: 12px 0; border-top: 1px solid var(--soft); }
+.change-log p { margin: 0 0 4px; }
+.change-meta { font: 12px var(--sans); color: var(--muted); }
+.change-meta strong { color: var(--ink); }
+.change-headline { font: 700 16px/1.3 var(--serif); }
+.change-headline .text-btn { font: inherit; text-align: left; }
+.change-note { font: 14px/1.45 var(--sans); }
+
+/* ---- Settings: sync across devices ---- */
+.check-note { margin: 4px 0 0 26px; font: 12px/1.45 var(--sans); color: var(--muted); }

@@ -20,15 +20,20 @@ import { llmEnabled } from './llm.js';
 import { meter } from './meter.js';
 import { deleteAudio, pruneAudio } from './tts.js';
 import { tagsOf } from './tags.js';
+import { tick, seen } from './clock.js';
 
 const FILE = path.join(DATA_DIR, 'library.json');
 // Bump when the way stories are WRITTEN changes (new excerpting, new prompt). Stored text from an
 // older writer is redone once, quietly: the facts did not change, so readers see no "Updated" mark.
 export const WRITER_VERSION = 6;
 // removed: story id -> { at, urls } for stories an editor took down. Their reports are never clustered again.
-const shape = (saved = {}) => ({ stories: saved.stories || {}, blocked: saved.blocked || [], removed: saved.removed || {} });
+// log: the public record of what editors changed: corrections, corrections lifted, removals. See correctionsLog.
+const shape = (saved = {}) => ({ stories: saved.stories || {}, blocked: saved.blocked || [], removed: saved.removed || {}, log: Array.isArray(saved.log) ? saved.log : [] });
 let db = shape();
 try { db = shape(JSON.parse(readFileSync(FILE, 'utf8'))); } catch { /* first run */ }
+// Texts stamped before a restart stay earlier than everything stamped after it (see clock.js).
+const carryOn = () => { for (const r of Object.values(db.stories)) seen(r?.textAt, r?.body?.generatedAt, r?.correction?.at); };
+carryOn();
 
 const inflight = new Map();
 const turns = new Map(); // story id -> number of the newest write in progress
@@ -72,13 +77,21 @@ function changeReason(before, after) {
   return 'Lead report changed';
 }
 
+// When the text readers are shown was last put together here: written, rewritten, corrected by
+// an editor, or a correction lifted. Each of those gets a reading of the server's clock all to
+// itself (clock.js), so two saved copies of one story can always be told apart, and a removal,
+// stamped by the same clock, is always later than the text it removed (see `asOf` in sync.js).
+// Records from before this was kept answer with the times they do have.
+const textStamp = (r) => r.textAt || Math.max(r.body?.generatedAt || 0, r.correction?.at || 0);
+const restamp = (r) => { r.textAt = tick(); };
+
 function present(r) {
   const fix = r.correction?.fields || {};
   // Key points and the "excerpt of" credit were drawn from the text that was corrected: they go with it.
   const retold = fix.summary || fix.article ? { takeaways: [], excerptOf: null } : null;
   return {
     ...r.body, ...fix, ...retold,
-    version: r.version, firstSeenAt: r.firstSeenAt, updatedAt: r.body.generatedAt, tags: r.tags,
+    version: r.version, firstSeenAt: r.firstSeenAt, updatedAt: r.body.generatedAt, asOf: textStamp(r), tags: r.tags,
     history: r.history.slice(-3),
     correction: r.correction ? { at: r.correction.at, note: r.correction.note } : null,
   };
@@ -120,6 +133,7 @@ export function bodyFor(c, generate, now = Date.now()) {
     r.facts = facts;
     r.material = material;
     r.writer = WRITER_VERSION;
+    restamp(r); // a new text, even when an editor's correction still covers part of it
     r.body = { headline: body.headline, summary: body.summary, article: body.article || body.summary, takeaways: body.takeaways || [], generatedBy: body.generatedBy, excerptOf: body.excerptOf || null, generatedAt: Date.now() };
     r.tags = tagsOf(c);
     if (reason) r.history = [...r.history, { version: r.version, at: r.body.generatedAt, reason }].slice(-LIBRARY.historyKept);
@@ -214,6 +228,11 @@ export function countImpressions(ids) {
 }
 
 // ---- editorial control ------------------------------------------------------------
+// Told whenever stories are taken down (by an editor, or with their publisher), so copies held
+// elsewhere, such as readers' synced saved lists, go too.
+const withdrawnListeners = [];
+export function onWithdrawn(fn) { withdrawnListeners.push(fn); }
+function withdrawn(ids) { if (ids.length) for (const fn of withdrawnListeners) { try { fn(ids); } catch (e) { console.warn('[library] withdrawal listener failed:', e.message); } } }
 function drop(id) {
   const r = db.stories[id];
   if (!r) return 0;
@@ -232,25 +251,58 @@ export function correctStory(id, { headline, summary, article, note, clear } = {
   if (!r || !r.body) return null;
   if (clear) {
     if (!r.correction) return present(r);
+    restamp(r); // the newsroom text is shown again: not the same text as the corrected one
     r.correction = null;
     r.version++;
     r.history = [...r.history, { version: r.version, at: Date.now(), reason: 'An editor lifted the correction; the newsroom text is shown again' }].slice(-LIBRARY.historyKept);
     r.narration = null;
     deleteAudio(r.audio);
     r.audio = [];
+    record({ kind: 'lifted', id, headline: r.body.headline, note: 'An editor lifted an earlier correction; the newsroom text is shown again.' });
     flushLibrary();
     return present(r);
   }
   const fields = Object.fromEntries(Object.entries({ headline, summary, article }).filter(([, v]) => typeof v === 'string' && v.trim()).map(([k, v]) => [k, v.trim()]));
   if (fields.summary && !fields.article) fields.article = fields.summary;
-  r.correction = { at: Date.now(), note: String(note || 'This story has been corrected.').slice(0, 400), fields };
+  restamp(r); // a second correction to one story is a different text again
+  // `rev`: which correction this is. Its entry on the public record carries the same, so the
+  // record can say which correction is in force even when two were made in the same instant.
+  r.correction = { at: Date.now(), rev: r.textAt, note: String(note || 'This story has been corrected.').slice(0, 400), fields };
   r.version++;
   r.history = [...r.history, { version: r.version, at: r.correction.at, reason: 'Correction: ' + r.correction.note }].slice(-LIBRARY.historyKept);
   r.narration = null; // the spoken version must be redone from the corrected text
   deleteAudio(r.audio);
   r.audio = [];
+  record({ kind: 'correction', id, headline: fields.headline || r.body.headline, note: r.correction.note, at: r.correction.at, rev: r.correction.rev });
   flushLibrary();
   return present(r);
+}
+
+// ---- the public record of editors' changes -------------------------------------------
+/**
+ * Every correction, lifted correction and removal goes on a record readers can see. It is kept
+ * apart from the stories so a correction stays on the record after the story has aged out.
+ * A removed story's headline is never kept: the removal is recorded, what was removed is not.
+ */
+function record({ kind, id = null, headline = null, note = null, count = null, rev = null, at = Date.now() }) {
+  db.log.push({ at, kind, ...(id ? { id } : {}), ...(headline ? { headline: String(headline).slice(0, 200) } : {}), ...(note ? { note: String(note).slice(0, 400) } : {}), ...(count != null ? { count } : {}), ...(rev != null ? { rev } : {}) });
+  if (db.log.length > LIBRARY.correctionsKept) db.log = db.log.slice(-LIBRARY.correctionsKept);
+}
+/** A story taken down takes its entries with it; `blank` keeps the entries but not the headline (it may be the removed publisher's wording). */
+function unrecord(id, { blank = false } = {}) {
+  if (blank) db.log = db.log.map((e) => (e.id === id && e.headline ? (({ headline, ...rest }) => rest)(e) : e));
+  else db.log = db.log.filter((e) => e.id !== id);
+}
+/** Newest first. `headline` is the story's current one while the library still holds it. */
+export function correctionsLog(now = Date.now()) {
+  const cutoff = now - LIBRARY.correctionsDays * 86400000;
+  return [...db.log].filter((e) => e.at >= cutoff).sort((a, b) => b.at - a.at).map((e) => {
+    const r = e.id && Object.hasOwn(db.stories, e.id) ? db.stories[e.id] : null;
+    // Which correction a story carries now goes by the correction itself (`rev`), not by the
+    // clock: two made within one millisecond are still two. Older records have only the time.
+    const mine = (c) => (c.rev != null ? e.rev === c.rev : c.at === e.at);
+    return { at: e.at, kind: e.kind, id: e.id || null, headline: r?.body ? present(r).headline : e.headline || null, note: e.note || null, count: e.count ?? null, inForce: e.kind === 'correction' ? !!r?.correction && mine(r.correction) : null };
+  });
 }
 
 /**
@@ -266,7 +318,12 @@ export function removeStory(id, { urls = [], exists = false, now = Date.now(), u
   drop(id);
   // `until`: when the removal lapses by itself (a daily data story keeps the same id every day, so
   // taking down today's must not silence the rest of the week). Otherwise the retention period applies.
-  if (had) db.removed[id] = { at: now, urls: [...new Set(urls)].slice(0, MAX_REMOVED_URLS), ...(until ? { until } : {}), ...(title ? { title } : {}) };
+  if (had) {
+    db.removed[id] = { at: now, urls: [...new Set(urls)].slice(0, MAX_REMOVED_URLS), ...(until ? { until } : {}), ...(title ? { title } : {}) };
+    unrecord(id);
+    record({ kind: 'removed', at: now, note: 'An editor removed a story.' });
+    withdrawn([id]);
+  }
   flushLibrary();
   return had;
 }
@@ -310,12 +367,17 @@ export function restoreStory(id) {
  */
 export function removePublisher(group, { block = true } = {}) {
   let removed = 0, rewritten = 0;
+  const ids = [];
   for (const r of Object.values(db.stories)) {
     if (!r.groups?.includes(group)) continue;
-    if (r.groups.length === 1) { drop(r.id); removed++; }
-    else { r.groups = r.groups.filter((g) => g !== group); r.material = null; r.narration = null; deleteAudio(r.audio); r.audio = []; rewritten++; }
+    ids.push(r.id); // a saved copy of a shared story may still carry this publisher's words and link
+    if (r.groups.length === 1) { drop(r.id); unrecord(r.id); removed++; }
+    else { r.groups = r.groups.filter((g) => g !== group); r.material = null; r.narration = null; deleteAudio(r.audio); r.audio = []; unrecord(r.id, { blank: true }); rewritten++; }
   }
+  withdrawn(ids);
   if (block && !db.blocked.includes(group)) db.blocked.push(group);
+  // An editor's decision goes on the record; routine licence upkeep (block: false) does not.
+  if (block) record({ kind: 'publisher', note: 'An editor removed a publisher and the stories that relied on it alone.', count: removed });
   flushLibrary();
   return { group, storiesRemoved: removed, storiesToRewrite: rewritten, blocked: block };
 }
@@ -334,6 +396,8 @@ export function maintain({ allowedGroups, now = Date.now() } = {}) {
   for (const r of Object.values(db.stories)) if (r.lastSeenAt < cutoff) { drop(r.id); expired++; }
   // A removal is remembered for as long as a story could still be in any feed, then forgotten.
   for (const [id, x] of Object.entries(db.removed)) if (x.at < cutoff || lapsed(x, now)) { delete db.removed[id]; expired++; }
+  const kept = db.log.filter((e) => e.at >= now - LIBRARY.correctionsDays * 86400000);
+  if (kept.length !== db.log.length) { db.log = kept; expired++; }
   const ids = Object.keys(db.stories);
   if (ids.length > LIBRARY.maxStories) ids.sort((a, b) => db.stories[a].lastSeenAt - db.stories[b].lastSeenAt).slice(0, ids.length - LIBRARY.maxStories).forEach((id) => { drop(id); expired++; });
   const audioDeleted = pruneAudio(LIBRARY.audioRetentionDays * 86400000, now);
@@ -375,4 +439,4 @@ export function storyDetail(id) {
 
 /** Test helper. */
 export function resetLibrary() { db = shape(); inflight.clear(); turns.clear(); lastStored.clear(); }
-export function reloadLibraryFromDisk() { flushLibrary(); db = shape(JSON.parse(readFileSync(FILE, 'utf8'))); inflight.clear(); turns.clear(); }
+export function reloadLibraryFromDisk() { flushLibrary(); db = shape(JSON.parse(readFileSync(FILE, 'utf8'))); carryOn(); inflight.clear(); turns.clear(); }

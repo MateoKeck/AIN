@@ -9,6 +9,7 @@ import { createListen } from './listen.js';
 import { createWatch } from './watch.js';
 import { createScroll } from './scroll.js';
 import { runWelcome, bindDescribe } from './welcome.js';
+import { syncNow, startSync, stopSync, syncOn, adoptExisting, onSynced, watchForChanges, syncAs, syncSignedOut } from './sync.js';
 
 const TABS = ['read', 'listen', 'watch', 'scroll'];
 const FALLBACK_BRAND = { name: 'AINA', edition: 'AINA Daily', tagline: 'Your news. Your way.', promise: 'Stay informed, not addicted.', pitch: 'One personalized daily edition. Four ways to stay informed.', formats: [['Read', 'when you have time.'], ['Listen', 'when you’re on the move.'], ['Watch', 'when you want a broadcast.'], ['Scroll', 'when you have a few minutes.']] };
@@ -257,10 +258,14 @@ function openPrefs() {
   $('length').value = p.length;
   $('skipSeen').checked = p.skipSeen !== false;
   $('theme').value = p.theme || 'auto';
+  $('syncSection').hidden = !state.config.sync;
+  $('syncOn').checked = syncOn();
+  $('syncNote').textContent = 'A copy is kept on this server under your sign-in. What you read, hear or watch stays on this device. Whichever device changed its settings most recently sets them for all. Switching this off deletes the copy and stops it on your other devices.'
+    + (state.config.reader ? '' : ' Anyone who signs in with the same access code shares it.');
   const dlg = $('prefsDialog');
   return new Promise((resolve) => {
     dlg.returnValue = ''; // otherwise Escape after an earlier save would count as "save"
-    dlg.addEventListener('close', () => {
+    dlg.addEventListener('close', async () => {
       describe.unbind();
       if (dlg.returnValue !== 'save') return resolve(false);
       prefs.set({
@@ -270,6 +275,13 @@ function openPrefs() {
         length: $('length').value, skipSeen: $('skipSeen').checked, theme: $('theme').value, onboarded: true,
       });
       applyTheme();
+      const want = $('syncOn').checked;
+      if (state.config.sync && want !== syncOn()) {
+        try {
+          if (want) { const out = await startSync(); toast(out.over ? overNote(out.over) : 'Your settings and saved stories now follow you to your other devices.'); }
+          else { const out = await stopSync(); toast(out.other ? OTHER_READER : 'Sync is off and the copy on the server is deleted.'); }
+        } catch (e) { toast(e?.other ? OTHER_READER : want ? 'Could not switch sync on. Check your connection and try again.' : 'Could not switch sync off. Check your connection and try again.'); }
+      }
       resolve(true);
     }, { once: true });
     dlg.showModal();
@@ -361,6 +373,39 @@ function afterReading() {
   loadEdition();
 }
 
+/** Said when the reader's devices hold more saved stories between them than sync carries. Nothing is deleted. */
+// A tab left open while a different reader signed in on this browser: the server refuses its sync requests.
+const OTHER_READER = 'Someone else has signed in on this browser, so sync is off in this tab. Nothing here was added to their copy, and theirs was not changed.';
+function overNote(n) { return `Sync carries your 100 most recent saved stories. ${n} older ${n === 1 ? 'one stays' : 'ones stay'} on this device only.`; }
+
+// ---- the record of what editors changed -------------------------------------------
+const CHANGE_KIND = { correction: 'Correction', lifted: 'Correction lifted', removed: 'Story removed', publisher: 'Publisher removed' };
+async function openCorrections() {
+  const body = $('correctionsBody');
+  body.replaceChildren(h('p', { class: 'loading' }, 'Getting the record…'));
+  $('correctionsDialog').showModal();
+  let log;
+  try { log = await api('/api/corrections'); }
+  catch { return body.replaceChildren(h('p', {}, 'Could not get the record. Check your connection and try again.')); }
+  const intro = h('p', {}, `When an editor corrects a story, lifts a correction or removes something, it is recorded here for ${log.days} days. Automatic updates, when sources report something new, are marked on the story itself.`);
+  if (!log.entries.length) return body.replaceChildren(intro, h('p', { class: 'muted' }, `No corrections or removals in the last ${log.days} days.`));
+  const open = async (id) => {
+    // Always the story as it stands now: the copy this page loaded may be from before the correction.
+    let now;
+    try { now = await api('/api/story?' + prefs.query(undefined, { id })); }
+    catch (e) { return toast(e?.message === '404' ? 'That story is no longer in today’s newsroom.' : 'Could not get the story as it stands now. Check your connection and try again.'); }
+    if (state.stories.has(id)) state.stories.set(id, now); else state.extra.set(id, now);
+    $('correctionsDialog').close();
+    openStory(id, 'read');
+  };
+  body.replaceChildren(intro, h('ol', { class: 'change-log' }, log.entries.map((e) => h('li', {},
+    h('p', { class: 'change-meta' }, h('strong', {}, CHANGE_KIND[e.kind] || 'Change'), ' · ', h('time', { datetime: new Date(e.at).toISOString(), title: new Date(e.at).toLocaleString() }, ago(e.at)),
+      e.kind === 'correction' && e.inForce === false ? ' · no longer in force' : ''),
+    e.headline ? h('p', { class: 'change-headline' }, e.open ? h('button', { type: 'button', class: 'text-btn', onclick: () => open(e.id) }, e.headline) : e.headline) : null,
+    e.note ? h('p', { class: 'change-note' }, e.note, e.kind === 'publisher' && e.count != null ? (e.count ? ` ${e.count} ${e.count === 1 ? 'story' : 'stories'} removed.` : ' No story relied on it alone.') : '') : null,
+  ))));
+}
+
 // ---- the briefing in a podcast app ---------------------------------------------
 async function openPodcast() {
   const body = $('podcastBody');
@@ -429,10 +474,12 @@ async function main() {
     // Signing out also removes the edition kept for offline reading on this device.
     e.preventDefault();
     try { for (const k of await caches.keys()) if (k.startsWith('data-')) await caches.delete(k); } catch { /* no cache storage */ }
+    syncSignedOut(); // whoever signs in here next starts their own sync, if they want it
     location.href = '/logout';
   });
   $('savedBtn').addEventListener('click', openSaved);
   $('aboutBtn').addEventListener('click', openAbout);
+  $('correctionsBtn').addEventListener('click', openCorrections);
   $('count').addEventListener('input', () => { $('countOut').textContent = $('count').value; });
   $('settingsBtn').addEventListener('click', async () => {
     if (await openPrefs()) { scroll.reset(); await loadEdition(); if (state.tab === 'scroll') scroll.show(); }
@@ -440,7 +487,31 @@ async function main() {
   document.querySelectorAll('.tabs a, .brand').forEach((a) => a.addEventListener('click', (e) => { e.preventDefault(); switchTab(a.dataset.tab || 'read'); }));
   window.addEventListener('hashchange', () => { const t = location.hash.slice(1); if (TABS.includes(t) && t !== state.tab) switchTab(t, { push: false }); });
   window.addEventListener('de:saved', paintSavedCount);
+  window.addEventListener('de:saved-full', (e) => toast(`You’ve reached the limit of ${e.detail.max} saved stories. Remove one to save another.`));
   paintSavedCount();
+
+  // Settings and saved stories that follow the reader between devices, if they switched that on.
+  if (state.config.sync) {
+    // Sync was on in this browser for a different sign-in: it is off for this one until they choose it.
+    if (syncAs(state.config.syncAs)) toast('Sync is off on this device: it was switched on under a different sign-in. You can switch it on in Preferences.');
+    watchForChanges();
+    onSynced(async ({ prefsChanged, stopped, over, other }) => {
+      if (stopped) return toast(other ? OTHER_READER : 'Sync was switched off from another device. This device keeps its own settings.');
+      if (over && !state.toldOver) { state.toldOver = true; toast(overNote(over)); } // once a visit to the app, not at every sync
+      if (!prefsChanged) return;
+      // Before the first edition is on the page: if it is already being built, it is from the settings as they were.
+      if (!state.started) { state.lateSync = true; return; }
+      scroll.reset();
+      await loadEdition();
+      if (state.tab === 'scroll') scroll.show();
+      toast('Your settings were updated from another device.');
+    });
+    try {
+      if (!prefs.get().onboarded) { if (await adoptExisting()) toast('Your settings and saved stories from your other device are here.'); }
+      // A moment for changes made elsewhere to arrive, so the first edition is built once; a slow answer is applied when it comes.
+      else if (syncOn()) await Promise.race([syncNow(), new Promise((r) => setTimeout(r, 1500))]);
+    } catch { /* offline or unavailable: this device carries on with what it has */ }
+  }
 
   const p = prefs.get();
   const known = new Set(state.config.topics.map((t) => t.id));
@@ -448,7 +519,11 @@ async function main() {
   else if (known.size && (p.topics || []).some((t) => !known.has(t))) prefs.set({ topics: p.topics.filter((t) => known.has(t)) }); // a topic lost its sources
 
   const initial = location.hash.slice(1);
+  state.lateSync = false; // whatever arrived up to here is in the settings this edition is built from
   await loadEdition();
+  state.started = true;
+  // Settings from another device arrived while that was loading: the page shows what they now say.
+  if (state.lateSync) { state.lateSync = false; scroll.reset(); await loadEdition(); toast('Your settings were updated from another device.'); }
   switchTab(TABS.includes(initial) ? initial : 'read', { push: false });
 }
 

@@ -170,6 +170,14 @@ export const validAdmin = (token) => adminEnabled() && typeof token === 'string'
 const FEED_SECRET = crypto.createHash('sha256').update(`aina-podcast-feed|${BASE}|${CODE}`).digest();
 const signFeed = (who) => crypto.createHmac('sha256', FEED_SECRET).update(who).digest('base64url').slice(0, 32);
 export const FEED_TOKEN = /^(owner|[a-f0-9]{10})\.[A-Za-z0-9_-]{32}$/;
+/**
+ * A short tag for whoever is signed in, the same on every device of theirs and different for
+ * everyone else. The app keeps it beside its "sync is on" switch, so a browser that someone
+ * else then signs in on does not carry on syncing as the first person. It reveals neither the
+ * invite id nor any code.
+ */
+const TAG_KEY = crypto.createHash('sha256').update(`aina-reader-tag|${BASE}`).digest(); // not the access code: changing that signs people out, it does not make them someone else
+export const readerTag = (invite = null) => crypto.createHmac('sha256', TAG_KEY).update(invite || 'owner').digest('base64url').slice(0, 16);
 /** The feed token for the owner (invite null) or for one invited reader. */
 export const feedToken = (invite = null) => { const who = invite || 'owner'; return `${who}.${signFeed(who)}`; };
 /** Whose feed a token opens: { invite: null }, { invite: id } while that invite is active, or null. */

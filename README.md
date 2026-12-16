@@ -75,6 +75,16 @@ The edition is a finite briefing, and it stays one. Going further is always the 
   the names in it (an organization, a person, a place) to follow. Nothing is followed unless the
   reader chooses it; reading a story never changes tomorrow's edition.
 
+### The same on every device
+
+In Settings, "Keep my settings and saved stories the same on all my devices" is off until a
+reader switches it on. It needs sign-in (`ACCESS_CODE` or an invite), because the copy is kept
+under whoever signed in. Only settings and saved stories are kept. What someone read, heard or
+watched never leaves their device. Switching it off deletes the copy and stops it on their other
+devices; revoking an invite deletes that person's copy.
+It belongs to the sign-in, not the browser: signing out switches it off on that device, and
+someone else signing in there starts their own only if they choose to.
+
 ### Editor console
 
 With `ADMIN_TOKEN` set, open `/editor` in the app (there is a link at the foot of the Read page
@@ -110,6 +120,8 @@ npm run admin -- revoke-invite <inviteId>
 
 The code is shown once, when it is made; only a hash of it is stored. The list shows when each
 person last opened their edition and on how many days. It never records which stories they read.
+If `data/invites.json` is ever found damaged, the list says so: check it, then run
+`npm run admin -- invites-confirm`. Until then nobody's synced copy is deleted for not being on it.
 
 ## How an edition is made
 
@@ -135,6 +147,7 @@ order, and how the briefing opens. Two readers who both get a story get identica
 - Every story ends with its sources and a "Why this story?" panel: how it was checked and why it ranks where it does.
 - AI-written text is rejected if it contains a number that is not in the sources.
 - Ranking uses importance and verification. Nothing measures or optimizes clicks, watch time or engagement.
+- Every editor's correction, lifted correction and removal is listed for readers under "Corrections and changes" for 90 days, after the story itself has gone. A removal is recorded without naming what was removed.
 - Personalization changes selection and order. It never changes facts.
 
 ## Content
@@ -173,6 +186,8 @@ evaluated, and which tools are worth connecting next are in [docs/MEDIA.md](docs
 | `src/library.js`, `edition.js` | The shared content library and the story writer |
 | `src/editions.js` | The personal editor |
 | `src/explore.js` | Beyond the edition: Continue reading, Read more about this, More like this |
+| `src/sync.js`, `public/sync.js` | Opt-in sync of one reader's settings and saved stories across their devices |
+| `src/clock.js` | The server's time for texts and removals: never repeats, never runs backward |
 | `src/script.js`, `tts.js` | The rundown and the voice |
 | `src/feed.js` | Scroll |
 | `src/datadesk.js`, `media.js`, `images.js` | Data stories, the visual chosen for each story, the licensed image proxy |
@@ -189,8 +204,8 @@ evaluated, and which tools are worth connecting next are in [docs/MEDIA.md](docs
   expect to tune prompts and voices on first real use.
 - **No cost has been measured.** The cost report works; its prices are provisional list prices and
   it has no live usage yet.
-- **No accounts.** Preferences, saved stories and progress live in the browser on each device and
-  do not sync.
+- **No accounts.** Preferences and saved stories live in the browser on each device unless a
+  signed-in reader switches sync on; what was read, heard or watched never leaves the device.
 - **Trust checks are heuristics** (source independence, keyword and pattern rules), tuned against
   fixtures and a few days of live feeds.
 - **Video export records in real time** in the browser, so a four-minute broadcast takes four
