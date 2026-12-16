@@ -29,12 +29,16 @@ function beyond(edition, profile) {
   const have = new Set(storiesOf(edition).map((s) => s.id));
   const chosen = new Set(profile.topics);
   const matchOf = interestMatcher(profile.interests);
+  const muteOf = interestMatcher(profile.mute || []);
   return getState().assessed
     .filter((c) => c.status !== 'excluded' && !have.has(c.id))
     .map((c) => {
       const matched = matchOf(c);
+      const muted = muteOf(c);
       const topic = c.topics.find((t) => chosen.has(t.topic))?.topic || null;
-      // Their own interests and topics first; within each group, importance decides.
+      // Their own interests and topics first; within each group, importance decides. What they
+      // asked to see less of comes last, and says so: "everything else today" still means everything.
+      if (muted.length) return { ...c, matched, muted, placement: 'more-muted', moreTopic: topic, near: -1 };
       return { ...c, matched, placement: matched.length ? 'more-interest' : topic ? 'more-topic' : 'more', moreTopic: topic, near: matched.length ? 2 : topic ? 1 : 0 };
     })
     .sort((a, b) => b.near - a.near || b.importance - a.importance);

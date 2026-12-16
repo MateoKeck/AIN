@@ -162,6 +162,9 @@ function editionEnd(edition, ctx) {
   paint(edition.more || 0);
   return h('section', { class: 'edition-end', 'aria-label': 'End of your edition' },
     h('p', { class: 'end-note' }, `That is your edition: ${plural(count)}.`, edition.more ? '' : ' You’re up to date.'),
+    // Said plainly, with the way to undo it: nothing is left out without the reader knowing.
+    edition.held ? h('p', { class: 'end-held' }, `${plural(edition.held)} left out because you asked to see fewer about: ${(edition.mute || []).join(', ')}. `,
+      h('button', { type: 'button', class: 'text-btn', onclick: () => ctx.openSettings() }, 'Change'), edition.more ? ' They are still under Continue reading.' : '') : null,
     head, list,
     h('div', { class: 'end-actions' }, button, status));
 }

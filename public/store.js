@@ -7,7 +7,7 @@ const emit = (name, detail) => window.dispatchEvent(new CustomEvent(name, { deta
 export const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
 
 // ---- Preferences -----------------------------------------------------------
-const PREF_DEFAULTS = { topics: null, interests: [], described: '', general: 'balanced', count: 12, visual: 'balanced', autoplay: false, length: 'standard', skipSeen: true, speed: 1, theme: 'auto', onboarded: false };
+const PREF_DEFAULTS = { topics: null, interests: [], mutes: [], described: '', general: 'balanced', count: 12, visual: 'balanced', autoplay: false, length: 'standard', skipSeen: true, speed: 1, theme: 'auto', onboarded: false };
 export const prefs = {
   get() {
     const p = { ...PREF_DEFAULTS, ...get('de:prefs', {}) };
@@ -35,13 +35,14 @@ export const prefs = {
   /** The part of the profile the server uses to build the edition, rundown and feed. */
   query(p = this.get(), extra = {}) {
     const q = new URLSearchParams({ topics: (p.topics || []).join(','), interests: (p.interests || []).join(','), general: p.general, ...extra });
+    if (p.mutes?.length) q.set('mute', p.mutes.join(',')); // subjects the reader asked to see fewer stories about
     return q.toString();
   },
 };
 
 // ---- Sync across devices (opt-in; see sync.js) ------------------------------
 // The settings that follow a reader to their other devices. The colour theme stays per device.
-export const CARRIED = ['topics', 'interests', 'described', 'general', 'count', 'visual', 'autoplay', 'length', 'skipSeen', 'speed', 'onboarded'];
+export const CARRIED = ['topics', 'interests', 'mutes', 'described', 'general', 'count', 'visual', 'autoplay', 'length', 'skipSeen', 'speed', 'onboarded'];
 export const carried = (p) => Object.fromEntries(CARRIED.map((k) => [k, p[k]]));
 // on: this device takes part. since: when it was switched on here. prefsAt: when the settings last
 // changed. gone: saved stories removed here (id -> when), so another device does not bring them back.
@@ -144,6 +145,19 @@ export const saved = {
     put('de:saved', all);
     for (const id of changed) emit('de:saved', { id, saved: !!all[id], synced: true });
     return changed.length;
+  },
+};
+
+// ---- Visits: when the reader was last here, for "since you were last here" ----
+const SAME_VISIT_MS = 30 * 60 * 1000; // coming back within half an hour is the same visit
+export const visits = {
+  /** Call once when the app opens. Returns when the previous visit was, or 0 if there was none. */
+  open(now = Date.now()) {
+    const v = get('de:visit', { at: 0, last: 0 });
+    if (now - v.at > SAME_VISIT_MS) { v.last = v.at; }
+    v.at = now;
+    put('de:visit', v);
+    return v.last || 0;
   },
 };
 

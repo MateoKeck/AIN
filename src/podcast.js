@@ -57,6 +57,7 @@ export function feedQuery(profile) {
   const q = new URLSearchParams();
   q.set('topics', profile.topics.join(','));
   if (profile.interests.length) q.set('interests', profile.interests.join(','));
+  if (profile.mute?.length) q.set('mute', profile.mute.join(','));
   q.set('general', profile.general);
   q.set('length', profile.length);
   if (profile.tz) q.set('tz', profile.tz);

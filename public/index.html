@@ -42,6 +42,7 @@
         <div class="dateline"><strong id="dateline"></strong><span id="updated"></span></div>
         <h1 data-brand="edition">AINA Daily</h1>
         <p class="tagline" data-brand="tagline">Your news. Your way.</p>
+        <p class="since" id="since" hidden></p>
         <nav id="sectionNav" class="section-nav" aria-label="Sections"></nav>
       </div>
       <div id="app"><p class="loading">Preparing your edition…</p></div>
@@ -129,6 +130,10 @@
         <label class="field" for="interests">Specific things to watch for
           <input id="interests" type="text" maxlength="300" autocomplete="off" placeholder="e.g. interest rates, earthquakes, data privacy">
           <small>Separate with commas. Matching stories are collected in a For You section.</small>
+        </label>
+        <label class="field" for="mutes">See fewer stories about
+          <input id="mutes" type="text" maxlength="300" autocomplete="off" placeholder="e.g. celebrity news, a company, a sport">
+          <small>Separate with commas. Matching stories are left out of your sections. The day’s top stories still appear, and everything stays under Continue reading.</small>
         </label>
         <label class="field" for="general">Balance
           <select id="general">

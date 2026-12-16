@@ -1,7 +1,7 @@
 // One personalized daily edition, four ways to follow it: Read, Listen, Watch, Scroll.
 // This file loads the edition once and hands the SAME stories to every format.
 import { $, h, api, ago, icon, setIcon, statusOf, extLink } from './dom.js';
-import { prefs, seen, saved, requestOrder } from './store.js';
+import { prefs, seen, saved, requestOrder, visits } from './store.js';
 import { Player } from './player.js';
 import { renderRead } from './read.js';
 import { createReader } from './article.js';
@@ -25,7 +25,8 @@ const ctx = {
   story: (id) => state.stories.get(id) || state.extra.get(id),
   notice: () => state.edition?.notice || null,
   inEpisode: (id) => !state.rundown || state.rundown.segments.some((s) => s.storyId === id),
-  openStory, switchTab, toast, openSaved, skipIds, openPodcast, more, depth, following, follow, afterReading,
+  openStory, switchTab, toast, openSaved, skipIds, openPodcast, more, depth, following, follow, muting, mute, afterReading,
+  openSettings: () => $('settingsBtn').click(),
 };
 const reader = createReader(ctx);
 const listen = createListen($('view-listen'), ctx);
@@ -113,10 +114,37 @@ function drawEdition(edition) {
   const built = edition.generatedAt || Date.now();
   $('dateline').textContent = new Date(built).toLocaleDateString(undefined, { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' });
   $('updated').textContent = `Updated ${ago(built)}`;
-  $('banner').hidden = !edition.stale;
-  document.body.classList.toggle('stale', !!edition.stale);
-  if (edition.stale) $('banner').textContent = `News sources are unreachable. Showing the last edition, built ${ago(built)}.`;
+  const offline = !!edition.savedCopy; // answered by the copy kept on this device, not by the server
+  $('banner').hidden = !edition.stale && !offline;
+  document.body.classList.toggle('stale', !!edition.stale || offline);
+  if (offline) $('banner').textContent = `You’re offline. This is the edition saved on this device, built ${ago(built)}.`;
+  else if (edition.stale) $('banner').textContent = `News sources are unreachable. Showing the last edition, built ${ago(built)}.`;
+  paintSince(edition);
   renderRead(edition, ctx);
+}
+
+/**
+ * "Since you were last here": what is new, updated or corrected since the previous visit. A
+ * summary to read once, not a counter to clear: it is worked out on this device from when the
+ * app was last opened, and nothing about it is sent anywhere.
+ */
+function paintSince(edition) {
+  const el = $('since');
+  const last = state.lastVisit;
+  const stories = [...edition.front, ...(edition.developing || []), ...edition.sections.flatMap((s) => s.stories)];
+  if (!last || !stories.length) { el.hidden = true; return; }
+  const fresh = stories.filter((s) => (s.firstPublishedAt || s.publishedAt || 0) > last);
+  const freshIds = new Set(fresh.map((s) => s.id));
+  const corrected = stories.filter((s) => s.correction && s.correction.at > last);
+  const correctedIds = new Set(corrected.map((s) => s.id));
+  const updated = stories.filter((s) => !freshIds.has(s.id) && !correctedIds.has(s.id) && s.version > 1 && (s.updatedAt || 0) > last);
+  const n = (count, one, many) => (count ? `${count} ${count === 1 ? one : many}` : null);
+  const parts = [n(fresh.length, 'new story', 'new stories'), n(updated.length, 'updated', 'updated'), n(corrected.length, 'corrected', 'corrected')].filter(Boolean);
+  const when = new Date(last);
+  const sameDay = when.toDateString() === new Date().toDateString();
+  const at = sameDay ? when.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' }) : when.toLocaleDateString(undefined, { weekday: 'long' }) + ', ' + when.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+  el.textContent = parts.length ? `Since you were last here (${at}): ${parts.join(', ')}.` : `Nothing in your edition has changed since you were last here (${at}).`;
+  el.hidden = false;
 }
 
 /** Fetch the edition and draw the newspaper. Throws if it cannot be loaded. */
@@ -239,6 +267,7 @@ function openPrefs() {
   const save = $('savePrefs');
   $('prefsDescribe').value = p.described || '';
   $('interests').value = (p.interests || []).join(', ');
+  $('mutes').value = (p.mutes || []).join(', ');
   const describe = bindDescribe({
     input: $('prefsDescribe'), chipsEl: $('topicChips'), noteEl: $('prefsUnderstood'), available: state.config.topics,
     initial: { topics: (p.topics || []).filter((t) => known.has(t)), interests: p.interests || [] },
@@ -271,6 +300,8 @@ function openPrefs() {
       prefs.set({
         topics: describe.topics(), described: describe.text(),
         interests: $('interests').value.split(',').map((s) => s.trim()).filter(Boolean).slice(0, 12),
+        // A subject typed into both boxes is followed: asking for more of something outranks asking for less.
+        mutes: $('mutes').value.split(',').map((s) => s.trim().toLowerCase()).filter((m) => m && !$('interests').value.split(',').some((i) => sameTerm(i, m))).slice(0, 12),
         general: $('general').value, count: Number($('count').value), visual: $('visual').value, autoplay: $('autoplay').checked,
         length: $('length').value, skipSeen: $('skipSeen').checked, theme: $('theme').value, onboarded: true,
       });
@@ -361,9 +392,27 @@ function follow(name, on) {
     if (now.length >= 12) { toast('You already follow 12 subjects. Remove one in Preferences first.'); return false; }
     now.push(name.trim().toLowerCase());
   }
-  prefs.set({ interests: now });
+  // Following a subject and asking for less of it cannot both hold: the newer choice stands.
+  prefs.set({ interests: now, ...(on ? { mutes: (prefs.get().mutes || []).filter((i) => !sameTerm(i, name)) } : {}) });
   state.followed = true;
   toast(on ? `Following ${name}. Matching stories get their own section in your edition.` : `No longer following ${name}.`);
+  return on;
+}
+function muting(name) { return (prefs.get().mutes || []).some((i) => sameTerm(i, name)); }
+/**
+ * See fewer stories about a subject, or stop doing so. Like following, it is something the reader
+ * chose and can undo in Preferences. The front page is not affected: the day's most important
+ * stories reach everyone.
+ */
+function mute(name, on) {
+  const now = (prefs.get().mutes || []).filter((i) => !sameTerm(i, name));
+  if (on) {
+    if (now.length >= 12) { toast('You already see fewer of 12 subjects. Remove one in Preferences first.'); return false; }
+    now.push(name.trim().toLowerCase());
+  }
+  prefs.set({ mutes: now, ...(on ? { interests: (prefs.get().interests || []).filter((i) => !sameTerm(i, name)) } : {}) });
+  state.followed = true;
+  toast(on ? `You’ll see fewer stories about ${name}. The day’s top stories still appear.` : `Stories about ${name} are no longer held back.`);
   return on;
 }
 /** After a story is closed: if the reader changed what they follow, their edition is built again. */
@@ -504,6 +553,15 @@ async function main() {
   if (state.config.topics.length && (!p.onboarded || !(p.topics || []).some((t) => known.has(t)))) await runWelcome({ topics: state.config.topics, brand: state.config.brand });
   else if (known.size && (p.topics || []).some((t) => !known.has(t))) prefs.set({ topics: p.topics.filter((t) => known.has(t)) }); // a topic lost its sources
 
+  // Coming back online brings the live edition back; going offline says what still works.
+  window.addEventListener('online', async () => {
+    if (!state.edition?.savedCopy && !document.body.classList.contains('stale')) return;
+    await loadEdition();
+    if (state.edition && !state.edition.savedCopy) toast('Back online. Your edition is up to date.');
+  });
+  window.addEventListener('offline', () => toast('You’re offline. What is already on this device still works.'));
+
+  state.lastVisit = visits.open();
   const initial = location.hash.slice(1);
   await loadEdition();
   state.started = true;

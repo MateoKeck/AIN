@@ -1,5 +1,5 @@
 // Network-first everywhere (news and UI should always be fresh); cache is the offline fallback.
-const SHELL = 'shell-v9';
+const SHELL = 'shell-v10';
 const DATA = 'data-v3';
 const ASSETS = ['/', '/index.html', '/styles.css', '/app.js', '/dom.js', '/store.js', '/player.js', '/read.js', '/article.js', '/listen.js', '/watch.js', '/scroll.js', '/welcome.js', '/sync.js', '/interests.js', '/broadcast.js', '/visuals.js', '/worldmap.js', '/icon.svg', '/icon-180.png', '/icon-192.png', '/icon-512.png', '/manifest.webmanifest'];
 const OFFLINE_API = ['/api/edition', '/api/rundown', '/api/feed', '/api/config', '/api/topics', '/api/sources'];
@@ -52,7 +52,8 @@ self.addEventListener('fetch', (e) => {
       return res;
     }).catch(async () => {
       const hit = isApi ? await caches.open(DATA).then((c) => c.match(dataKey(e.request.url))) : await caches.match(e.request);
-      if (hit) return hit;
+      // An answer from the copy on this device says so, so the app can tell the reader it is not live.
+      if (hit) return isApi ? new Response(hit.body, { status: hit.status, statusText: hit.statusText, headers: [...hit.headers, ['x-aina-saved', '1']] }) : hit;
       if (isApi) return offline();
       // Only a page load falls back to the app itself; a missing script or picture is simply missing.
       if (e.request.mode === 'navigate') return (await caches.match('/index.html')) || Response.error();
