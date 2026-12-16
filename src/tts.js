@@ -284,15 +284,15 @@ function dropEpisode(key) {
 let clock = 0;
 const withdrawnAt = new Map(); // segment id -> counter value
 const withdrawnSince = (id, since) => (withdrawnAt.get(id) || 0) > since;
-/** Delete every whole-episode file that contains this part, so a withdrawn story is not served inside one. */
-function dropEpisodesWith(id) {
+/** Delete every whole-episode file that contains any of these parts, so a withdrawn story is not served inside one. */
+function dropEpisodesWith(gone) {
   let names = [];
   try { names = readdirSync(DIR).filter((f) => /^ep-[a-f0-9]{32}\.json$/.test(f)); } catch { return; }
   for (const name of names) {
     let ids = null;
     try { ids = JSON.parse(readFileSync(path.join(DIR, name), 'utf8')).ids; } catch { /* unreadable: treated like one made before parts were recorded */ }
     // A file made before its parts were recorded cannot be shown to be free of this one.
-    if (!Array.isArray(ids) || ids.includes(id)) dropEpisode(name.slice(3, 35));
+    if (!Array.isArray(ids) || ids.some((id) => gone.has(id))) dropEpisode(name.slice(3, 35));
   }
 }
 
@@ -395,16 +395,20 @@ function stripId3(buf) {
 }
 
 // ---- housekeeping -------------------------------------------------------------------
-/** Delete one cached audio file (story removed, corrected or expired). */
-export function deleteAudio(id) {
-  texts.delete(id);
-  durations.delete(id);
-  if (!ID_RE.test(id)) return false;
-  withdrawnAt.set(id, ++clock);
-  if (withdrawnAt.size > 5000) withdrawnAt.delete(withdrawnAt.keys().next().value);
-  dropEpisodesWith(id);
+/**
+ * Delete cached audio (story removed, corrected or expired): one id, or all of a story's parts
+ * at once, so the episode files are looked through once for the whole batch.
+ */
+export function deleteAudio(idOrIds) {
+  const all = Array.isArray(idOrIds) ? idOrIds : [idOrIds];
+  for (const id of all) { texts.delete(id); durations.delete(id); }
+  const ids = all.filter((id) => ID_RE.test(id));
+  if (!ids.length) return false;
+  for (const id of ids) { withdrawnAt.delete(id); withdrawnAt.set(id, ++clock); } // each part keeps its own mark: a build in progress checks it
+  while (withdrawnAt.size > 5000) withdrawnAt.delete(withdrawnAt.keys().next().value);
+  dropEpisodesWith(new Set(ids));
   let removed = false;
-  for (const ext of Object.keys(AUDIO_MIME)) { try { unlinkSync(path.join(DIR, `${id}.${ext}`)); removed = true; } catch { /* not there */ } }
+  for (const id of ids) for (const ext of Object.keys(AUDIO_MIME)) { try { unlinkSync(path.join(DIR, `${id}.${ext}`)); removed = true; } catch { /* not there */ } }
   if (removed) saveDurations();
   return removed;
 }

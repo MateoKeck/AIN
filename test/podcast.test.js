@@ -2,7 +2,7 @@
 // The paid voice is a stand-in (see ai.test.js): nothing here touches a real service.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readdirSync, readFileSync } from 'node:fs';
+import { readdirSync, readFileSync, rmSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 
 process.env.ACCESS_CODE = 'owner-only-code';
@@ -29,10 +29,10 @@ globalThis.fetch = async (url, opts = {}) => {
 const { SOURCES } = await import('../src/sources.js');
 const { toArticle } = await import('../src/ingest.js');
 const { setArticles, getState } = await import('../src/pipeline.js');
-const { start, server, publicOrigin } = await import('../src/server.js');
+const { start, server, publicOrigin, publicUrlWarning, cleanPublicUrl } = await import('../src/server.js');
 const { feedToken, feedOwner, resetAttempts } = await import('../src/auth.js');
 const { createInvite, revokeInvite, listInvites } = await import('../src/invites.js');
-const { dayOf, feedQuery, resetPodcast } = await import('../src/podcast.js');
+const { dayOf, feedQuery, resetPodcast, plain } = await import('../src/podcast.js');
 const { parseProfile } = await import('../src/editions.js');
 const { DATA_DIR } = await import('../src/paths.js');
 const { sampleArticles } = await import('./fixtures/stories.js');
@@ -201,6 +201,57 @@ test('with no server voice there is nothing to follow, and a voice outage is rep
   assert.equal(items(xml).length, 0);
   assert.match(xml, /no server voice is configured/);
   assert.equal((await fetch(item.url)).status, 404);
+});
+
+test('a rebuild that fails for a passing reason keeps the day’s episode; the app is told to come back', async () => {
+  resetPodcast();
+  const feedAt = await feedPath();
+  const first = Buffer.from(await (await fetch(items((await feed(feedAt)).xml)[0].url)).arrayBuffer());
+  const [fixed] = items((await feed(feedAt)).xml);
+  // The whole-episode file is cleared out, and putting it together again cannot finish: where
+  // its working file would go there is a folder. Every part of the episode is still on disk.
+  const dir = join(DATA_DIR, 'audio');
+  const keys = readdirSync(dir).filter((f) => /^ep-[a-f0-9]{32}\.json$/.test(f)).map((f) => f.slice(0, 35));
+  assert.ok(keys.length >= 1);
+  for (const k of keys) { rmSync(join(dir, k + '.mp3'), { force: true }); rmSync(join(dir, k + '.json'), { force: true }); mkdirSync(join(dir, k + '.mp3.tmp')); }
+  const failed = await fetch(fixed.url);
+  assert.equal(failed.status, 503, 'temporary, not gone');
+  assert.ok(Number(failed.headers.get('retry-after')) > 0);
+  const [still, ...others] = items((await feed(feedAt)).xml);
+  assert.equal(others.length, 0);
+  assert.equal(still.guid, fixed.guid, 'the episode keeps its place in the feed: no second copy appears in the app');
+  assert.equal(still.url, fixed.url);
+  // The trouble passes.
+  for (const k of keys) rmSync(join(dir, k + '.mp3.tmp'), { recursive: true, force: true });
+  const again = await fetch(fixed.url);
+  assert.equal(again.status, 200);
+  assert.ok(Buffer.from(await again.arrayBuffer()).equals(first), 'and it is the same episode as before');
+  assert.equal(items((await feed(feedAt)).xml)[0].guid, fixed.guid);
+});
+
+test('a headline is plain text in the episode description, whatever a source put in it', async () => {
+  assert.equal(plain('Rates held <img src=x onerror=alert(1)> again'), 'Rates held again');
+  assert.equal(plain('<script>alert(1)</script>Quake'), 'alert(1) Quake');
+  assert.equal(plain('5 < 7 and 9 > 2'), '5 7 and 9 2', 'stray brackets cannot open a tag later');
+  assert.equal(plain('<<b>>bold<</b>>'), 'bold');
+  assert.equal(plain('AT&T and "quotes" stay'), 'AT&T and "quotes" stay');
+  assert.equal(plain(null), '');
+  // In the feed itself: what a podcast app decodes from <description> holds no tag.
+  for (const item of items((await feed(await feedPath())).xml)) {
+    const decoded = item.description.replaceAll('&lt;', '<').replaceAll('&gt;', '>').replaceAll('&amp;', '&');
+    assert.doesNotMatch(decoded, /[<>]/);
+  }
+});
+
+test('a PUBLIC_URL that cannot be used is reported, not silently dropped', () => {
+  assert.equal(cleanPublicUrl('https://news.example.com'), 'https://news.example.com');
+  assert.equal(cleanPublicUrl('https://news.example.com/'), 'https://news.example.com', 'a trailing slash is fine');
+  assert.equal(cleanPublicUrl(' http://10.0.0.5:3000 '), 'http://10.0.0.5:3000');
+  for (const bad of ['https://news.example.com/app', 'https://news.example.com?x=1', 'news.example.com', 'ftp://news.example.com', 'https://a b.example']) {
+    assert.equal(cleanPublicUrl(bad), '', bad);
+    assert.match(publicUrlWarning(bad), /PUBLIC_URL is set but not used/, bad);
+  }
+  for (const fine of ['', undefined, '   ', 'https://news.example.com', 'https://news.example.com/']) assert.equal(publicUrlWarning(fine), '', String(fine));
 });
 
 test('the day is the reader’s own, and the site address is never taken from a strange Host header', () => {

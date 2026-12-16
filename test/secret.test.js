@@ -1,0 +1,69 @@
+// The keys that sign sessions and podcast feed addresses never rest on ACCESS_CODE alone:
+// without SESSION_SECRET, a random secret is made once and kept in the data folder.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import { mkdtempSync, readFileSync, writeFileSync, statSync, existsSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+process.env.ACCESS_CODE = 'a-guessable-phrase';
+delete process.env.SESSION_SECRET;
+
+const { serverSecret, feedToken, feedOwner, sessionCookie, validSession } = await import('../src/auth.js');
+const { DATA_DIR } = await import('../src/paths.js');
+const fresh = () => mkdtempSync(path.join(os.tmpdir(), 'aina-secret-'));
+
+test('with no SESSION_SECRET a random secret is made once, kept private, and used again', () => {
+  const dir = fresh();
+  const first = serverSecret(dir, '');
+  assert.match(first, /^[a-f0-9]{64}$/);
+  const file = path.join(dir, 'server-secret');
+  assert.equal(readFileSync(file, 'utf8').trim(), first);
+  if (process.platform !== 'win32') assert.equal(statSync(file).mode & 0o777, 0o600, 'readable by the server’s own user only');
+  assert.equal(serverSecret(dir, ''), first, 'the same after a restart, so sign-ins and feed addresses survive it');
+  assert.notEqual(serverSecret(fresh(), ''), first, 'and different for every installation');
+});
+
+test('SESSION_SECRET, when set, is used as it is and nothing is written', () => {
+  const dir = fresh();
+  assert.equal(serverSecret(dir, 'chosen-by-the-operator'), 'chosen-by-the-operator');
+  assert.ok(!existsSync(path.join(dir, 'server-secret')));
+});
+
+test('a damaged secret file is replaced; a folder that cannot be written still gets a random secret', () => {
+  const dir = fresh();
+  writeFileSync(path.join(dir, 'server-secret'), 'not a secret\n');
+  const made = serverSecret(dir, '');
+  assert.match(made, /^[a-f0-9]{64}$/);
+  assert.equal(serverSecret(dir, ''), made);
+
+  const blocked = path.join(dir, 'server-secret', 'nested'); // a folder cannot be made inside a file
+  const warn = console.warn; let said = '';
+  console.warn = (m) => { said += m; };
+  try {
+    const a = serverSecret(blocked, ''), b = serverSecret(blocked, '');
+    assert.match(a, /^[a-f0-9]{64}$/);
+    assert.notEqual(a, b, 'never a fixed fallback');
+  } finally { console.warn = warn; }
+  assert.match(said, /SESSION_SECRET/, 'and the operator is told');
+});
+
+test('a feed address or a session cannot be used to test guesses at the access code', () => {
+  assert.ok(existsSync(path.join(DATA_DIR, 'server-secret')), 'this server made its own secret at startup');
+  const token = feedToken();
+  assert.deepEqual(feedOwner(token), { invite: null });
+  // What someone holding the address could compute if the key came from the code alone.
+  const guessKey = crypto.createHash('sha256').update('aina-podcast-feed||a-guessable-phrase').digest();
+  const guess = 'owner.' + crypto.createHmac('sha256', guessKey).update('owner').digest('base64url').slice(0, 32);
+  assert.notEqual(token, guess);
+  assert.equal(feedOwner(guess), null);
+
+  const real = sessionCookie(false, Date.now(), null).split(';')[0]; // "de_session=<expiry>.<mac>"
+  const [name, value] = real.split('=');
+  const expiry = value.split('.')[0];
+  const oldKey = crypto.createHash('sha256').update('daily-edition-session||a-guessable-phrase').digest();
+  const forged = `${name}=${expiry}.${crypto.createHmac('sha256', oldKey).update(expiry).digest('base64url')}`;
+  assert.ok(validSession(real), 'the real one is accepted');
+  assert.ok(!validSession(forged), 'one signed with the code alone is not');
+});
