@@ -203,15 +203,15 @@ export function syncMerge(key, incoming, now = Date.now()) {
   // (any copy), or it was down and is published again (a copy saved by then).
   const withdrawn = new Set();
   const editorial = (id, savedAt) => Object.hasOwn(db.withdrawn, id) || db.before[id] >= savedAt;
+  // No usable time with it: taken as saved just now, so only a story that is down at this moment counts as removed.
+  const mention = (id, at) => { if (typeof id === 'string' && STORY_ID.test(id)) unmerged.set(id, Number.isFinite(at) && at > 0 ? Math.min(Math.floor(at), now) : now); };
   for (const raw of list.slice(0, SYNC.maxSaved * 2)) {
     const e = cleanSaved(raw, now);
-    if (!e) continue;
+    if (!e) { if (plain(raw)) mention(raw.id, raw.savedAt); continue; } // not storable (too big, no headline), but still checked against editors' removals
     if (editorial(e.id, e.savedAt)) { withdrawn.add(e.id); continue; }
     if (e.savedAt <= db.floor && !Object.hasOwn(saved, e.id)) { unmerged.set(e.id, e.savedAt); continue; }
     if (!(saved[e.id]?.savedAt >= e.savedAt)) saved[e.id] = e;
   }
-  // No usable time with it: taken as saved just now, so only a story that is down at this moment counts as removed.
-  const mention = (id, at) => { if (typeof id === 'string' && STORY_ID.test(id)) unmerged.set(id, Number.isFinite(at) && at > 0 ? Math.min(Math.floor(at), now) : now); };
   for (const raw of list.slice(SYNC.maxSaved * 2)) if (plain(raw)) mention(raw.id, raw.savedAt);
   // `held`: [id, savedAt] for each story the device keeps but did not send.
   for (const h of Array.isArray(body.held) ? body.held.slice(0, SYNC.maxHeld) : []) if (Array.isArray(h)) mention(h[0], h[1]);

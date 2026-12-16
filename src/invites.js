@@ -44,14 +44,19 @@ let loaded = true;
 // a restart, when the file itself looks fine. It ends when someone who has looked at the list
 // says it is complete (confirmInvites).
 let unconfirmed = false;
+// The file is there but could not be read at all (a failing disk, no permission, too many open
+// files). Its contents are unknown, so nothing is written over it: saving waits until it has
+// been read (see reread). A file that was read and found damaged is a different case, above.
+let unread = false;
 function loadFrom(file) {
   let text;
-  try { text = readFileSync(file, 'utf8'); }
+  try { text = readFileSync(file, 'utf8'); unread = false; }
   catch (e) {
     db = shape();
     loaded = e.code === 'ENOENT';
-    unconfirmed = !loaded;
-    if (!loaded) console.warn(`[invites] could not read ${file}: ${e.message}. Nobody's sync copy is deleted on the strength of it.`);
+    unread = !loaded;
+    unconfirmed = false;
+    if (!loaded) console.warn(`[invites] could not read ${file}: ${e.message}. It is not written over, and nobody's sync copy is deleted on the strength of it.`);
     return;
   }
   try {
@@ -71,6 +76,14 @@ function loadFrom(file) {
   try { writeFileSync(`${file}.bad-${crypto.createHash('sha256').update(text).digest('hex').slice(0, 12)}`, text, { mode: 0o600 }); } catch (e) { console.warn(`[invites] could not keep a copy of the damaged file: ${e.message}`); }
 }
 loadFrom(FILE);
+/** After a failed read: try once more. True when the list in memory is what the file holds (or there is no file). */
+function reread() {
+  if (!unread) return true;
+  loadFrom(FILE);
+  index();
+  return !unread;
+}
+const unreadable = () => Object.assign(new Error('the invite list on disk could not be read, so nothing is saved over it; check data/invites.json and try again'), { code: 'STORAGE' });
 export const invitesLoaded = () => loaded;
 /** True while the list is one recovered from a damaged file that nobody has confirmed yet. */
 export const invitesUnconfirmed = () => unconfirmed;
@@ -95,6 +108,8 @@ export function flushInvites() {
   clearTimeout(timer);
   timer = null;
   try {
+    // A file that was never read is never replaced. (If it reads now, memory becomes what it holds.)
+    if (!reread()) throw unreadable();
     mkdirSync(DATA_DIR, { recursive: true });
     writeFileSync(FILE + '.tmp', JSON.stringify(unconfirmed ? { ...db, unconfirmed: true } : db), { mode: 0o600 });
     renameSync(FILE + '.tmp', FILE);
@@ -133,6 +148,7 @@ const present = (i) => ({ id: i.id, name: i.name, createdAt: i.createdAt, revoke
 export function createInvite(name, now = Date.now()) {
   const clean = String(name ?? '').replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, NAME_MAX);
   if (!clean) throw Object.assign(new Error('a name is needed, so you can tell the codes apart'), { code: 'INVALID' });
+  if (!reread()) throw unreadable(); // before anything is added: the list in memory is not the list
   if (db.invites.filter((i) => !i.revokedAt).length >= MAX_ACTIVE) throw Object.assign(new Error(`there are already ${MAX_ACTIVE} active invites; revoke one first`), { code: 'FULL' });
   let id;
   do { id = crypto.randomBytes(5).toString('hex'); } while (byId.has(id));
@@ -168,6 +184,7 @@ export const inviteName = (id) => (inviteActive(id) ? byId.get(id).name : null);
 
 /** Withdraw one person's access. Returns false when there is no such active invite. */
 export function revokeInvite(id, now = Date.now()) {
+  if (!reread()) throw unreadable();
   const invite = byId.get(id);
   if (!invite || invite.revokedAt) return false;
   invite.revokedAt = now;
@@ -191,6 +208,7 @@ export function noteOpened(id, now = Date.now()) {
  * saved; it then stays unconfirmed.
  */
 export function confirmInvites() {
+  if (!reread()) throw unreadable();
   if (!unconfirmed) return false;
   const was = loaded;
   unconfirmed = false;
@@ -205,7 +223,7 @@ export function listInvites() {
 }
 
 /** Test helpers. */
-export function resetInvites() { clearTimeout(timer); timer = null; dirty = false; failures = 0; db = shape(); loaded = true; unconfirmed = false; index(); }
+export function resetInvites() { clearTimeout(timer); timer = null; dirty = false; failures = 0; db = shape(); loaded = true; unconfirmed = false; unread = false; index(); }
 /** What a restart would find: the file as it is, without saving first. */
 export function reloadInvitesFromDisk() { loadFrom(FILE); index(); }
 /** Test helper: as if the invite file had been unreadable at startup. */
