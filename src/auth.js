@@ -2,12 +2,49 @@
 // (src/invites.js) that can be withdrawn on its own.
 // With no ACCESS_CODE set, the server only listens on this computer (localhost).
 import crypto from 'node:crypto';
+import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
+import path from 'node:path';
+import { DATA_DIR } from './paths.js';
 import { inviteForCode, inviteActive, INVITE_ID } from './invites.js';
 
 const CODE = process.env.ACCESS_CODE || '';
-// Sessions are signed with a key made from BOTH the session secret and the access code, so changing
+
+/**
+ * The random secret every signing key is made from. SESSION_SECRET if the operator set one;
+ * otherwise 32 random bytes, made once and kept in the data folder.
+ *
+ * A key made from ACCESS_CODE alone would let anyone holding something signed with it (a feed
+ * address handed to a podcast app, an invited reader's own cookie) try codes against it offline,
+ * with no limiter in the way, until one matched. With a random part, what is signed says
+ * nothing about the code.
+ */
+export function serverSecret(dir = DATA_DIR, fromEnv = process.env.SESSION_SECRET) {
+  if (fromEnv) return fromEnv;
+  const file = path.join(dir, 'server-secret');
+  const kept = () => { try { const s = readFileSync(file, 'utf8').trim(); return /^[a-f0-9]{64}$/.test(s) ? s : null; } catch { return null; } };
+  const made = crypto.randomBytes(32).toString('hex');
+  try {
+    mkdirSync(dir, { recursive: true });
+    const have = kept();
+    if (have) return have;
+    try { writeFileSync(file, made + '\n', { mode: 0o600, flag: 'wx' }); return made; }
+    catch (e) {
+      if (e.code !== 'EEXIST') throw e;
+      // Another process starting at the same moment wrote it first: use theirs. A damaged file is replaced.
+      const theirs = kept();
+      if (theirs) return theirs;
+      writeFileSync(file, made + '\n', { mode: 0o600 });
+      return made;
+    }
+  } catch (e) {
+    console.warn(`[auth] could not keep the signing secret in ${dir} (${e.code || e.message}). Sign-ins and podcast feed addresses will end when the server restarts. Set SESSION_SECRET to a long random value, or make the data folder writable.`);
+    return made;
+  }
+}
+const BASE = serverSecret();
+// Sessions are signed with a key made from BOTH that secret and the access code, so changing
 // either one signs everyone out: rotating the code is how access is withdrawn.
-const SECRET = crypto.createHash('sha256').update(`daily-edition-session|${process.env.SESSION_SECRET || ''}|${CODE}`).digest();
+const SECRET = crypto.createHash('sha256').update(`daily-edition-session|${BASE}|${CODE}`).digest();
 const COOKIE = 'de_session';
 const MAX_AGE_S = 30 * 24 * 3600;
 const MAX_ATTEMPTS = 8;
@@ -108,8 +145,9 @@ export const validAdmin = (token) => adminEnabled() && typeof token === 'string'
 // ---- private podcast feed ---------------------------------------------------------------
 // A podcast app cannot sign in, so a feed address carries its own proof: whose feed it is and a
 // signature. It is signed with a key of its own (a leaked feed address is not a session), made
-// from the same secrets, so changing ACCESS_CODE or SESSION_SECRET replaces every feed address.
-const FEED_SECRET = crypto.createHash('sha256').update(`aina-podcast-feed|${process.env.SESSION_SECRET || ''}|${CODE}`).digest();
+// from the same secrets, so changing ACCESS_CODE or the signing secret replaces every feed address.
+// The key never rests on ACCESS_CODE alone (see serverSecret): an address cannot be used to guess it.
+const FEED_SECRET = crypto.createHash('sha256').update(`aina-podcast-feed|${BASE}|${CODE}`).digest();
 const signFeed = (who) => crypto.createHmac('sha256', FEED_SECRET).update(who).digest('base64url').slice(0, 32);
 export const FEED_TOKEN = /^(owner|[a-f0-9]{10})\.[A-Za-z0-9_-]{32}$/;
 /** The feed token for the owner (invite null) or for one invited reader. */
@@ -130,7 +168,7 @@ export function feedOwner(token) {
 // to /api/admin, and short-lived. Changing ADMIN_TOKEN (or SESSION_SECRET) ends every one.
 const ADMIN_COOKIE = 'de_admin';
 const ADMIN_MAX_AGE_S = 8 * 3600;
-const ADMIN_SECRET = crypto.createHash('sha256').update(`aina-admin-session|${process.env.SESSION_SECRET || ''}|${ADMIN}`).digest();
+const ADMIN_SECRET = crypto.createHash('sha256').update(`aina-admin-session|${BASE}|${ADMIN}`).digest();
 const signAdmin = (payload) => crypto.createHmac('sha256', ADMIN_SECRET).update(payload).digest('base64url');
 export function adminCookie(secure, now = Date.now()) {
   const exp = String(now + ADMIN_MAX_AGE_S * 1000);

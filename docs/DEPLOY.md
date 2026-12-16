@@ -125,6 +125,15 @@ To withdraw one person's access, run `npm run admin -- revoke-invite <inviteId>`
 `npm run admin -- invites`). To sign everyone out, change `ACCESS_CODE` (or `SESSION_SECRET`) and
 restart: every existing session ends, and invited readers sign in again with their own codes.
 
+Sign-in cookies and podcast feed addresses are signed with a key made from a random secret and
+the access code together, never the code alone, so nothing a reader or a podcast app holds can
+be used to test guesses at the code. The secret is `SESSION_SECRET` if you set one. Otherwise the
+server makes one the first time it starts and keeps it in `DATA_DIR/server-secret` (readable by
+its own user only). If that file is lost, everyone signs in again and podcast feed addresses
+change, so set `SESSION_SECRET` yourself when the data folder does not survive restarts or when
+more than one copy of the server runs. Updating from a version before this one signs everyone
+out once.
+
 ## The podcast feed
 
 Readers can follow their daily briefing in a podcast app (Listen, then "Get this every day in your
