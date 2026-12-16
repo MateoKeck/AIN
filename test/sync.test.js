@@ -35,7 +35,7 @@ const call = async (cookie, method = 'GET', body, headers = PAGE, as) => {
   return { status: r.status, body: await r.json().catch(() => null) };
 };
 const prefs = (over = {}) => ({ topics: ['world', 'science'], interests: ['interest rates'], described: 'world news and science', general: 'balanced', count: 12, visual: 'balanced', autoplay: false, length: 'standard', skipSeen: true, speed: 1, onboarded: true, ...over });
-const story = (id, savedAt, over = {}) => ({ id, headline: 'Headline of ' + id, summary: 'Summary of ' + id, topics: ['world'], status: 'confirmed', leadSource: 'BBC News', independentSources: 3, citations: [{ source: 'BBC News', url: 'https://example.com/' + id }], savedAt, ...over });
+const story = (id, savedAt, over = {}) => ({ id, headline: 'Headline of ' + id, summary: 'Summary of ' + id, topics: ['world'], status: 'confirmed', leadSource: 'BBC News', independentSources: 3, citations: [{ source: 'BBC News', url: 'https://example.com/' + id }], savedAt, asOf: Math.min(savedAt, Date.now()), ...over });
 const ids = (doc) => doc.saved.map((s) => s.id);
 
 let dana, omar;
@@ -267,6 +267,14 @@ test('a story that is published again can be saved again, but the copy saved bef
   const stale = (await call(omar, 'POST', { enable: true, since: now, prefs: prefs(), prefsAt: now, saved: [story('cback1', now - 60000)], gone: {} })).body;
   assert.deepEqual(ids(stale), [], 'the old copy is not accepted');
   assert.deepEqual(stale.withdrawn, ['cback1'], 'and the phone is told to drop it');
+  // Its clock does not come into it. A phone running a day fast claims it saved the old text tomorrow:
+  // what counts is the server's own stamp on that text, which is from before the removal.
+  const fast = (await call(omar, 'POST', { since: now, prefs: prefs(), prefsAt: now, saved: [story('cback1', now + 86400000, { asOf: now - 60000 })], gone: {} })).body;
+  assert.deepEqual(ids(fast), []);
+  assert.deepEqual(fast.withdrawn, ['cback1']);
+  // A copy with no stamp at all cannot be shown to be the new text: refused too.
+  const bare = story('cback1', now - 10); delete bare.asOf;
+  assert.deepEqual((await call(omar, 'POST', { since: now, prefs: prefs(), prefsAt: now, saved: [bare], gone: {} })).body.withdrawn, ['cback1']);
   // The same when the phone only names it.
   assert.deepEqual((await call(omar, 'POST', { since: now, prefs: prefs(), prefsAt: now, saved: [], held: [['cback1', now - 60000]], gone: {} })).body.withdrawn, ['cback1']);
   assert.equal('withdrawn' in (await call(omar, 'POST', { since: now, prefs: prefs(), prefsAt: now, saved: [], held: [['cback1', now - 500]], gone: {} })).body, false);
@@ -300,9 +308,11 @@ test('beyond the number of removals kept one by one, a story saved that long ago
   // More removals than are listed: the oldest fall off the list, and the store remembers up to when.
   withdrawSaved(Array.from({ length: SYNC.maxWithdrawn }, (_, i) => 'cw' + String(i).padStart(5, '0')), t + 1000);
   withdrawSaved(['cold01', 'cold02'], t);
-  const out = syncMerge('owner', { enable: true, since: now, prefs: prefs(), prefsAt: now, saved: [story('cold01', t - 5000), story('cold03', t - 5000), story('cnew01', t + 5000), story('cw00007', t - 9)] }, now);
-  assert.deepEqual(ids(out), ['cnew01'], 'saved after that time: taken as usual');
-  assert.deepEqual([...out.over].sort(), ['cold01', 'cold03'], 'saved by then: its removal may be one no longer listed, so it stays on the device only');
+  const out = syncMerge('owner', { enable: true, since: now, prefs: prefs(), prefsAt: now, saved: [story('cold01', t - 5000), story('cold03', t - 5000), story('cnew01', t + 5000), story('cw00007', t - 9),
+    // A device whose clock runs fast: it holds the removed text (stamped by the server before the removal) but says it saved it tomorrow.
+    story('cold02', now + 86400000, { asOf: t - 5000 })] }, now);
+  assert.deepEqual(ids(out), ['cnew01'], 'a text from after that time: taken as usual');
+  assert.deepEqual([...out.over].sort(), ['cold01', 'cold02', 'cold03'], 'a text from before it: its removal may be one no longer listed, so it stays on the device only, whatever the device says about when it was saved');
   assert.deepEqual(out.withdrawn, ['cw00007'], 'a removal that is still listed is still enforced');
   // A story the copy already holds is not put out by the floor.
   resetSync();
