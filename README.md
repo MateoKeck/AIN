@@ -212,6 +212,7 @@ evaluated, and which tools are worth connecting next are in [docs/MEDIA.md](docs
 | `src/editions.js` | The personal editor |
 | `src/explore.js` | Beyond the edition: Continue reading, Read more about this, More like this, search |
 | `src/sync.js`, `public/sync.js` | Opt-in sync of one reader's settings and saved stories across their devices |
+| `src/clock.js` | The server's time for texts and removals: never repeats, never runs backward |
 | `src/script.js`, `tts.js` | The rundown and the voice |
 | `src/feed.js` | Scroll |
 | `src/datadesk.js`, `media.js`, `images.js` | Data stories, the visual chosen for each story, the licensed image proxy |

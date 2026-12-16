@@ -510,7 +510,7 @@ async function openCorrections() {
     h('p', { class: 'change-meta' }, h('strong', {}, CHANGE_KIND[e.kind] || 'Change'), ' · ', h('time', { datetime: new Date(e.at).toISOString(), title: new Date(e.at).toLocaleString() }, ago(e.at)),
       e.kind === 'correction' && e.inForce === false ? ' · no longer in force' : ''),
     e.headline ? h('p', { class: 'change-headline' }, e.open ? h('button', { type: 'button', class: 'text-btn', onclick: () => open(e.id) }, e.headline) : e.headline) : null,
-    e.note ? h('p', { class: 'change-note' }, e.note, e.kind === 'publisher' && e.count ? ` ${e.count} ${e.count === 1 ? 'story' : 'stories'} removed.` : '') : null,
+    e.note ? h('p', { class: 'change-note' }, e.note, e.kind === 'publisher' && e.count != null ? (e.count ? ` ${e.count} ${e.count === 1 ? 'story' : 'stories'} removed.` : ' No story relied on it alone.') : '') : null,
   ))));
 }
 

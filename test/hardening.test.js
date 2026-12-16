@@ -491,11 +491,10 @@ test('yields: last year\'s file stands in only at the turn of the year, and stal
     // The figures are last week's, and say so; the story itself is stamped with when it was put
     // together here. Built again a day later from the same figures, it carries the later stamp:
     // that is what lets a data story an editor took down be saved again once it is back.
-    assert.ok(early[0].updatedAt < jan && early[0].asOf >= began && early[0].asOf <= Date.now(), 'stamped by the clock when it was assembled');
-    await new Promise((r) => setTimeout(r, 3));
-    const next = await refreshData({ force: true, now: jan + 86400000 });
+    assert.ok(early[0].updatedAt < jan && early[0].asOf >= began && early[0].asOf <= Date.now() + 1000, 'stamped by the clock when it was assembled');
+    const next = await refreshData({ force: true, now: jan + 86400000 }); // at once: still a later stamp
     assert.equal(next[0].updatedAt, early[0].updatedAt);
-    assert.ok(next[0].asOf > early[0].asOf && next[0].asOf <= Date.now());
+    assert.ok(next[0].asOf > early[0].asOf && next[0].asOf <= Date.now() + 1000);
 
     // The file downloads, but its newest row is weeks old: an outage, not today's figures.
     setDataStories([]);

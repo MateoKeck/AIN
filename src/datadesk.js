@@ -10,6 +10,7 @@
 //   ECB            - euro foreign exchange reference rates (free reuse with attribution)
 //   USGS           - earthquake catalog, past 7 days (public domain)
 import { USER_AGENT } from './ingest.js';
+import { tick } from './clock.js';
 
 const DAY = 86400000;
 const CHECKED = '2026-12-15';
@@ -251,11 +252,11 @@ export async function refreshData({ now = Date.now(), force = false, blocked = (
     state.report = keys.map((k, i) => { const r = settled[i]; if (r.status === 'fulfilled') got[k] = r.value; return { id: 'data-' + k, ok: r.status === 'fulfilled', ...(r.status === 'fulfilled' ? { kept: r.value.length } : { error: String(r.reason?.message || r.reason) }) }; });
     const stories = [marketsStory({ treasury: got.treasury, ecb: got.ecb }), quakesStory({ all: got.quakesAll, significant: got.quakesSig }, now)].filter(Boolean)
       .filter((s) => !removed(s.id) && !groupsOf(s).some((g) => blocked(g))) // a data story an editor took down, or a blocked publisher's, stays down
-      // When this text was put together here: the clock as it reads now, not when the downloads
-      // began, so a story taken down and restored while they ran is stamped after its removal.
-      // Its other times are the figures' own dates, which do not move when a story an editor
-      // took down is built again (see `asOf` in sync.js).
-      .map((s) => ({ ...s, asOf: Date.now() }));
+      // When this text was put together here: the server's clock as it reads now (clock.js), not
+      // when the downloads began, so a story taken down and restored while they ran is stamped
+      // after its removal. Its other times are the figures' own dates, which do not move when a
+      // story an editor took down is built again (see `asOf` in sync.js).
+      .map((s) => ({ ...s, asOf: tick() }));
     // If everything failed, keep the last good set rather than dropping the data briefing,
     // but never a story an editor removed or one built on a publisher that is now blocked.
     state.stories = stories.length ? stories : state.stories.filter((s) => !removed(s.id) && !groupsOf(s).some((g) => blocked(g)));
