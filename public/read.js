@@ -132,7 +132,9 @@ function editionEnd(edition, ctx) {
   const status = h('p', { class: 'end-status', role: 'status' });
   const button = h('button', { type: 'button', class: 'primary' }, 'Continue reading');
   let shown = 0;
-  const have = []; // the stories from beyond the edition already on the page: the next request names them
+  // Everything on the page, the edition included: the next request names it, so nothing is skipped or shown twice
+  // even if the newsroom has moved on since this edition was loaded.
+  const have = [...edition.front, ...(edition.developing || []), ...(edition.data || []), ...(edition.forYou || []), ...edition.sections.flatMap((sec) => sec.stories)].map((s) => s.id);
   const paint = (remaining) => {
     button.hidden = remaining <= 0;
     button.textContent = shown ? `Show ${Math.min(remaining, 8)} more` : 'Continue reading';
@@ -152,7 +154,7 @@ function editionEnd(edition, ctx) {
       list.append(...els);
       els.forEach((el) => readObserver?.observe(el));
       have.push(...page.stories.map((s) => s.id));
-      shown = have.length;
+      shown += page.stories.length;
       paint(page.remaining);
       // Keyboard and screen-reader users land on the first new story, not back at the button.
       els[0]?.querySelector('.hed-link')?.focus({ preventScroll: true });
