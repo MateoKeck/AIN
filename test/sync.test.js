@@ -10,9 +10,13 @@ const { SOURCES } = await import('../src/sources.js');
 const { toArticle } = await import('../src/ingest.js');
 const { setArticles, getState } = await import('../src/pipeline.js');
 const { start, server } = await import('../src/server.js');
-const { createInvite, resetInvites } = await import('../src/invites.js');
-const { resetAttempts } = await import('../src/auth.js');
-const { SYNC, syncMerge, syncRead, syncStats, resetSync, flushSync, reloadSyncFromDisk, pruneSync } = await import('../src/sync.js');
+const { createInvite, resetInvites, revokeInvite } = await import('../src/invites.js');
+const { resetAttempts, readerTag } = await import('../src/auth.js');
+const { SYNC, syncMerge, syncRead, syncStats, resetSync, flushSync, reloadSyncFromDisk, pruneSync, syncStop, syncForget, forgetInactive, withdrawSaved, setSyncWriter, syncSavePending } = await import('../src/sync.js');
+const http = await import('node:http');
+const { readFileSync } = await import('node:fs');
+const { join } = await import('node:path');
+const { DATA_DIR } = await import('../src/paths.js');
 const { sampleArticles } = await import('./fixtures/stories.js');
 
 const now = Date.now();
@@ -192,8 +196,116 @@ test('the copy survives a restart, and a stop marker is cleared once every devic
   flushSync();
   reloadSyncFromDisk();
   assert.deepEqual((await call(dana)).body, { on: false });
-  // With the marker gone, a device that never heard of the stop is treated as switching on afresh only if it says so.
-  assert.equal((await call(dana, 'POST', { since: now, prefs: prefs(), prefsAt: now, saved: [], gone: {} })).body.on, true);
+  // With the marker gone, a device that never heard of the stop still does not start a copy by itself:
+  // it is told to stop, and nothing it sent is kept. Only the reader switching sync on does that.
+  const stale = (await call(dana, 'POST', { since: now, prefs: prefs(), prefsAt: now, saved: [story('caaa1', now - 1000)], gone: {} })).body;
+  assert.deepEqual(stale, { on: false, stopped: true });
+  assert.deepEqual(syncStats(), { readers: 0, savedStories: 0 });
+  assert.equal((await call(dana, 'POST', { enable: true, since: Date.now(), prefs: prefs(), prefsAt: now, saved: [], gone: {} })).body.on, true);
+});
+
+test('a device never starts a copy by itself: with none on the server it is told to stop', async () => {
+  // Never switched on, forgotten with a revoked invite, or lost: the answer is the same.
+  assert.deepEqual((await call(omar, 'POST', { since: now - 5000, prefs: prefs(), prefsAt: now, saved: [story('caaa1', now - 1000)], gone: {} })).body, { on: false, stopped: true });
+  assert.deepEqual((await call(omar)).body, { on: false });
+  assert.deepEqual(syncStats(), { readers: 0, savedStories: 0 });
+});
+
+test('an editor’s removal holds for a device that was offline, for a copy that never held the story, and against a later save', async () => {
+  // Dana syncs, but her copy does not hold the story. Her phone, offline, does.
+  await call(dana, 'POST', { enable: true, since: now, prefs: prefs(), prefsAt: now - 9000, saved: [story('ckeep1', now - 40000)], gone: {} });
+  assert.equal(withdrawSaved(['cgone1'], now - 20000), 0, 'no copy held it');
+  // The phone comes back with the removed story, saved before the removal, and then "saved again" after it.
+  for (const savedAt of [now - 50000, now - 10]) {
+    const back = (await call(dana, 'POST', { since: now, prefs: prefs(), prefsAt: now - 9000, saved: [story('cgone1', savedAt), story('ckeep1', now - 40000)], gone: {} })).body;
+    assert.deepEqual(ids(back), ['ckeep1'], 'it is not accepted');
+    assert.ok(back.gone.cgone1 >= savedAt, 'and the device is told it is gone, so it drops its own copy');
+  }
+  // A reader who starts syncing afterwards cannot bring it in either.
+  const late = (await call(omar, 'POST', { enable: true, since: now, prefs: prefs(), prefsAt: now, saved: [story('cgone1', now - 5)], gone: {} })).body;
+  assert.deepEqual(ids(late), []);
+  // A reader's own removal is different: saving it again afterwards keeps it (covered above); and the memory of removals is bounded.
+  flushSync(); reloadSyncFromDisk();
+  assert.deepEqual(ids((await call(dana, 'POST', { since: now, prefs: prefs(), prefsAt: now - 9000, saved: [story('cgone1', now - 1)], gone: {} })).body), ['ckeep1'], 'remembered across a restart');
+  assert.ok(SYNC.withdrawnDays >= 90 && SYNC.maxWithdrawn >= 1000, 'kept far longer than a story stays in the newsroom, and not without limit');
+  pruneSync(Date.now() + (SYNC.withdrawnDays + 1) * 86400000);
+  flushSync(); reloadSyncFromDisk();
+  assert.deepEqual(JSON.parse(readFileSync(join(DATA_DIR, 'sync.json'), 'utf8')).withdrawn, {}, 'and then forgotten');
+});
+
+test('a deletion that cannot be written to disk is reported, retried, and does not come back after a restart', async () => {
+  await call(dana, 'POST', { enable: true, since: now, prefs: prefs(), prefsAt: now, saved: [story('caaa1', now - 1000)], gone: {} });
+  const { invite, code } = createInvite('Priya');
+  const priya = await signIn(code);
+  await call(priya, 'POST', { enable: true, since: now, prefs: prefs(), prefsAt: now, saved: [story('cbbb1', now - 1000)], gone: {} });
+  flushSync();
+  const warn = console.warn; console.warn = () => {};
+  try {
+    setSyncWriter(() => { throw Object.assign(new Error('disk full'), { code: 'ENOSPC' }); });
+    // Stopping: the reader is not told it worked.
+    const stop = await call(dana, 'DELETE');
+    assert.equal(stop.status, 500);
+    assert.match(stop.body.error, /could not be written/);
+    assert.ok(syncSavePending(), 'the write is waiting to be tried again');
+    assert.deepEqual((await call(dana)).body, { on: false }, 'in memory the copy is already gone');
+    // Revoking: the editor is told too, and the copy is gone from memory.
+    const revoked = await fetch(base + '/api/admin/revoke-invite', { method: 'POST', headers: { 'content-type': 'application/json', 'x-admin-token': 'sync-admin-token-123' }, body: JSON.stringify({ id: invite.id }) });
+    assert.equal(revoked.status, 500);
+    assert.match((await revoked.json()).error, /could not be written/);
+    assert.equal(syncStats().readers, 0);
+    // The server restarts before any retry got through: the old file still holds both copies.
+    reloadSyncFromDisk();
+    assert.equal(syncStats().readers, 2);
+  } finally { setSyncWriter(); console.warn = warn; }
+  // At startup, and whenever the invite is revoked again, a copy whose invite is no longer active is deleted.
+  assert.equal(forgetInactive(), 1);
+  assert.equal(syncStats().readers, 1);
+  reloadSyncFromDisk();
+  assert.equal(syncStats().readers, 1, 'and this time it reached the disk');
+  assert.doesNotMatch(JSON.stringify(syncRead(invite.id)), /cbbb1/);
+  // The disk works again: a stop now succeeds and stays stopped across a restart.
+  assert.equal((await call(dana, 'DELETE')).status, 200);
+  reloadSyncFromDisk();
+  assert.deepEqual((await call(dana)).body, { on: false });
+  // syncStop and syncForget say so themselves when called directly; having nothing to delete is not a failure.
+  syncMerge('owner', { enable: true, since: now, prefs: prefs(), prefsAt: now }, now);
+  syncMerge('abcdef0123', { enable: true, since: now, prefs: prefs(), prefsAt: now }, now);
+  console.warn = () => {};
+  try {
+    setSyncWriter(() => { throw new Error('read-only file system'); });
+    assert.throws(() => syncStop('owner'), { code: 'STORAGE' });
+    assert.throws(() => syncForget('abcdef0123'), { code: 'STORAGE' });
+    assert.equal(syncStop('0000000000'), false);
+    assert.equal(syncForget('0000000000'), false);
+  } finally { setSyncWriter(); console.warn = warn; }
+});
+
+test('a request whose invite is revoked while its body is still arriving does not start a new copy', async () => {
+  const { invite, code } = createInvite('Priya');
+  const priya = await signIn(code);
+  const body = JSON.stringify({ enable: true, since: now, prefs: prefs(), prefsAt: now, saved: [story('caaa1', now - 1000)], gone: {} });
+  const answer = new Promise((resolve, reject) => {
+    const req = http.request(base + '/api/sync', { method: 'POST', headers: { cookie: priya, 'content-type': 'application/json', 'content-length': Buffer.byteLength(body), ...PAGE } }, (res) => { res.resume(); res.on('end', () => resolve(res.statusCode)); });
+    req.on('error', reject);
+    req.write(body.slice(0, 20)); // the session is checked; the rest of the body is still on its way
+    setTimeout(() => { assert.ok(revokeInvite(invite.id)); req.end(body.slice(20)); }, 60);
+  });
+  assert.equal(await answer, 401);
+  assert.equal(syncStats().readers, 0, 'nothing was stored for the revoked reader');
+});
+
+test('the app is told whose copy it would be syncing, the same on every device and different for everyone else', async () => {
+  const config = async (cookie) => (await (await fetch(base + '/api/config', { headers: { cookie } })).json());
+  const d1 = await config(dana), o1 = await config(omar);
+  assert.equal(d1.sync, true);
+  assert.match(d1.syncAs, /^[A-Za-z0-9_-]{16}$/);
+  assert.notEqual(d1.syncAs, o1.syncAs);
+  const again = await signIn((createInvite('Dana again')).code);
+  assert.notEqual((await config(again)).syncAs, d1.syncAs, 'another invite is another reader');
+  assert.equal((await config(dana)).syncAs, d1.syncAs, 'stable from one visit to the next');
+  const owner = await signIn('owner-code-for-sync');
+  assert.equal((await config(owner)).syncAs, readerTag(null));
+  assert.doesNotMatch(JSON.stringify(d1), /owner-code-for-sync/);
 });
 
 test('there is room for a fixed number of readers, and the answer says so', () => {

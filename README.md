@@ -107,6 +107,8 @@ reader switches it on. It needs sign-in (`ACCESS_CODE` or an invite), because th
 under whoever signed in. Only settings and saved stories are kept. What someone read, heard or
 watched never leaves their device. Switching it off deletes the copy and stops it on their other
 devices; revoking an invite deletes that person's copy.
+It belongs to the sign-in, not the browser: signing out switches it off on that device, and
+someone else signing in there starts their own only if they choose to.
 
 ### Editor console
 

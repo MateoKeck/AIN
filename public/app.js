@@ -9,7 +9,7 @@ import { createListen } from './listen.js';
 import { createWatch } from './watch.js';
 import { createScroll } from './scroll.js';
 import { runWelcome, bindDescribe } from './welcome.js';
-import { syncNow, startSync, stopSync, syncOn, adoptExisting, onSynced, watchForChanges } from './sync.js';
+import { syncNow, startSync, stopSync, syncOn, adoptExisting, onSynced, watchForChanges, syncAs, syncSignedOut } from './sync.js';
 
 const TABS = ['read', 'listen', 'watch', 'scroll'];
 const FALLBACK_BRAND = { name: 'AINA', edition: 'AINA Daily', tagline: 'Your news. Your way.', promise: 'Stay informed, not addicted.', pitch: 'One personalized daily edition. Four ways to stay informed.', formats: [['Read', 'when you have time.'], ['Listen', 'when you’re on the move.'], ['Watch', 'when you want a broadcast.'], ['Scroll', 'when you have a few minutes.']] };
@@ -490,11 +490,13 @@ async function openCorrections() {
   const intro = h('p', {}, `When an editor corrects a story, lifts a correction or removes something, it is recorded here for ${log.days} days. Automatic updates, when sources report something new, are marked on the story itself.`);
   if (!log.entries.length) return body.replaceChildren(intro, h('p', { class: 'muted' }, `No corrections or removals in the last ${log.days} days.`));
   const open = async (id) => {
-    try {
-      if (!ctx.story(id)) keepExtra([await api('/api/story?' + prefs.query(undefined, { id }))]);
-      $('correctionsDialog').close();
-      openStory(id, 'read');
-    } catch { toast('That story is no longer in today’s newsroom.'); }
+    // Always the story as it stands now: the copy this page loaded may be from before the correction.
+    let now;
+    try { now = await api('/api/story?' + prefs.query(undefined, { id })); }
+    catch (e) { return toast(e?.message === '404' ? 'That story is no longer in today’s newsroom.' : 'Could not get the story as it stands now. Check your connection and try again.'); }
+    if (state.stories.has(id)) state.stories.set(id, now); else state.extra.set(id, now);
+    $('correctionsDialog').close();
+    openStory(id, 'read');
   };
   body.replaceChildren(intro, h('ol', { class: 'change-log' }, log.entries.map((e) => h('li', {},
     h('p', { class: 'change-meta' }, h('strong', {}, CHANGE_KIND[e.kind] || 'Change'), ' · ', h('time', { datetime: new Date(e.at).toISOString(), title: new Date(e.at).toLocaleString() }, ago(e.at)),
@@ -573,6 +575,7 @@ async function main() {
     // Signing out also removes the edition kept for offline reading on this device.
     e.preventDefault();
     try { for (const k of await caches.keys()) if (k.startsWith('data-')) await caches.delete(k); } catch { /* no cache storage */ }
+    syncSignedOut(); // whoever signs in here next starts their own sync, if they want it
     location.href = '/logout';
   });
   $('savedBtn').addEventListener('click', openSaved);
@@ -594,10 +597,14 @@ async function main() {
 
   // Settings and saved stories that follow the reader between devices, if they switched that on.
   if (state.config.sync) {
+    // Sync was on in this browser for a different sign-in: it is off for this one until they choose it.
+    if (syncAs(state.config.syncAs)) toast('Sync is off on this device: it was switched on under a different sign-in. You can switch it on in Preferences.');
     watchForChanges();
     onSynced(async ({ prefsChanged, stopped }) => {
       if (stopped) return toast('Sync was switched off from another device. This device keeps its own settings.');
-      if (!prefsChanged || !state.started) return; // before the first edition, it is simply built from the new settings
+      if (!prefsChanged) return;
+      // Before the first edition is on the page: if it is already being built, it is from the settings as they were.
+      if (!state.started) { state.lateSync = true; return; }
       scroll.reset();
       await loadEdition();
       if (state.tab === 'scroll') scroll.show();
@@ -625,8 +632,11 @@ async function main() {
 
   state.lastVisit = visits.open();
   const initial = location.hash.slice(1);
+  state.lateSync = false; // whatever arrived up to here is in the settings this edition is built from
   await loadEdition();
   state.started = true;
+  // Settings from another device arrived while that was loading: the page shows what they now say.
+  if (state.lateSync) { state.lateSync = false; scroll.reset(); await loadEdition(); toast('Your settings were updated from another device.'); }
   switchTab(TABS.includes(initial) ? initial : 'read', { push: false });
 }
 
