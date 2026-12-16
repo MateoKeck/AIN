@@ -2,7 +2,7 @@
 // Off until switched on in Settings. What is read, heard or watched is never sent: only the
 // settings and the saved list. The server side, and how two devices are reconciled, is
 // src/sync.js; this file is one device's part: send what it has, take back the agreed result.
-import { prefs, saved, syncState, carried } from './store.js';
+import { prefs, saved, syncState, carried, SAVED_MAX } from './store.js';
 
 const QUIET_MS = 1500;          // wait for a burst of changes to finish before sending
 const REVISIT_MS = 5 * 60000;   // coming back to the tab after this long checks for changes from elsewhere
@@ -34,14 +34,36 @@ export function syncSignedOut() { syncState.set({ on: false, who: null, since: 0
 export function onSynced(fn) { listeners.push(fn); }
 const tell = (what) => { for (const fn of listeners) { try { fn(what); } catch { /* a listener's problem */ } } };
 
+// One request carries at most this much, so a long list can never make a request the server
+// refuses: the newest stories go, as many as the server keeps and as fit in SEND_BYTES (the
+// server takes 400 KB in all). The rest are not sent and stay on this device; only their ids go
+// (`held`), so an editor's removal still reaches them.
+const SEND_BYTES = 300000;
+const HELD_MAX = 1000;
+const GONE_MAX = 600;
+const bytes = (v) => new TextEncoder().encode(JSON.stringify(v)).length + 1;
+export function outgoing(list = saved.list()) {
+  const send = [];
+  const held = [];
+  let room = SEND_BYTES;
+  for (const s of list) { // newest first
+    const size = bytes(s);
+    if (send.length < SAVED_MAX && size <= room) { send.push(s); room -= size; }
+    else held.push(s.id);
+  }
+  return { send, held: held.slice(0, HELD_MAX) };
+}
+const newestGone = (gone = {}) => Object.fromEntries(Object.entries(gone).sort((a, b) => b[1] - a[1]).slice(0, GONE_MAX));
+
 async function visit({ enable = false, quiet = false } = {}) {
   const st = syncState.get();
   if (!st.on && !enable) return null;
   if (!me || (!enable && st.who !== me)) return null; // not this reader's to send
   const mark = edits;
+  const out = outgoing();
   const res = await fetch('/api/sync', {
     method: 'POST', headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ since: st.since, enable, prefs: carried(prefs.get()), prefsAt: st.prefsAt, saved: saved.list(), gone: st.gone }),
+    body: JSON.stringify({ since: st.since, enable, prefs: carried(prefs.get()), prefsAt: st.prefsAt, saved: out.send, held: out.held, gone: newestGone(st.gone) }),
   });
   if (!res.ok) throw new Error(String(res.status));
   const doc = await res.json();
@@ -54,11 +76,14 @@ async function visit({ enable = false, quiet = false } = {}) {
   // Something changed here while the request was out: what came back is already stale. Send again.
   if (mark !== edits) { schedule(); return {}; }
   const prefsChanged = doc.prefs ? prefs.adopt(doc.prefs, doc.prefsAt) : false;
-  const over = Array.isArray(doc.over) ? doc.over : [];
-  const savedChanged = saved.replace(doc.saved, over) > 0;
+  const savedChanged = saved.replace(doc.saved, doc.gone) > 0;
   syncState.set({ gone: doc.gone });
-  if ((prefsChanged || savedChanged || over.length) && !quiet) tell({ prefsChanged, savedChanged, over: over.length });
-  return { prefsChanged, savedChanged, over: over.length };
+  // What is on this device and not in the copy: worked out here, from what is actually kept,
+  // so it holds whatever the reason (no room, not sent, not accepted).
+  const kept = new Set(doc.saved.map((s) => s.id));
+  const over = saved.list().filter((s) => !kept.has(s.id)).length;
+  if ((prefsChanged || savedChanged || over) && !quiet) tell({ prefsChanged, savedChanged, over });
+  return { prefsChanged, savedChanged, over };
 }
 
 /** One visit at a time; a failed visit is simply tried again at the next change or return to the tab. */
@@ -108,7 +133,7 @@ export async function adoptExisting() {
   if (!me || !doc.on || !doc.prefs?.onboarded || !doc.prefs.topics?.length) return false;
   syncState.set({ on: true, who: me, since: Date.now() });
   prefs.adopt(doc.prefs, doc.prefsAt);
-  saved.replace(doc.saved);
+  saved.replace(doc.saved, doc.gone);
   syncState.set({ gone: doc.gone });
   lastAt = Date.now();
   return true;

@@ -28,6 +28,7 @@ export const SYNC = {
   goneDays: 30,           // how long "this was removed" is remembered, so another device does not bring it back
   maxGone: 300,
   maxBodyBytes: 400000,   // one request: about 100 saved stories with room to spare
+  maxHeld: 1000,          // ids of stories a device has but did not send, checked against editors' removals only
   withdrawnDays: 180,     // how long an editor's removal is remembered, so a device that was offline cannot bring the story back
   maxWithdrawn: 5000,
   retryMs: 5000,          // a save that failed is tried again after this long
@@ -188,10 +189,17 @@ export function syncMerge(key, incoming, now = Date.now()) {
   const gone = { ...doc.gone };
   for (const [id, at] of Object.entries(cleanGone(body.gone, now))) if (!(gone[id] >= at)) gone[id] = at;
   const saved = { ...doc.saved };
-  for (const raw of Array.isArray(body.saved) ? body.saved.slice(0, SYNC.maxSaved * 2) : []) {
+  const list = Array.isArray(body.saved) ? body.saved : [];
+  for (const raw of list.slice(0, SYNC.maxSaved * 2)) {
     const e = cleanSaved(raw, now);
     if (e && !(saved[e.id]?.savedAt >= e.savedAt)) saved[e.id] = e;
   }
+  // Stories the device has but that are not merged: any beyond what one request may carry, and
+  // those it only named (`held`). They are checked against editors' removals, nothing else.
+  const unmerged = new Map();
+  for (const raw of list.slice(SYNC.maxSaved * 2)) if (plain(raw) && typeof raw.id === 'string' && STORY_ID.test(raw.id)) unmerged.set(raw.id, Number.isFinite(raw.savedAt) ? raw.savedAt : 0);
+  const named = new Set(Array.isArray(body.held) ? body.held.slice(0, SYNC.maxHeld).filter((id) => typeof id === 'string' && STORY_ID.test(id)) : []);
+  for (const id of [...unmerged.keys(), ...named]) if (Object.hasOwn(db.withdrawn, id)) gone[id] = now;
   // Removed after it was saved: it stays removed. Saved again after it was removed: it stays saved.
   for (const id of Object.keys(saved)) if (gone[id] >= saved[id].savedAt) delete saved[id];
   // An editor's removal is not the reader's to undo: whenever the device saved it, and whether
@@ -199,8 +207,13 @@ export function syncMerge(key, incoming, now = Date.now()) {
   for (const id of Object.keys(saved)) if (Object.hasOwn(db.withdrawn, id)) { delete saved[id]; gone[id] = now; }
   const newest = Object.values(saved).sort((a, b) => b.savedAt - a.savedAt);
   doc.saved = Object.fromEntries(newest.slice(0, SYNC.maxSaved).map((e) => [e.id, e]));
-  // More than fit: the older ones are not kept here, and the device is told which, so it keeps its own copies of them.
-  const over = newest.slice(SYNC.maxSaved).map((e) => e.id);
+  // More than fit: the older ones are not kept here, and the device is told which. That covers
+  // every story it sent that is neither carried nor removed, the unmerged ones included. (A
+  // device keeps its own copy of anything that was not removed, whether or not it is named here.)
+  const over = [...new Set([
+    ...newest.slice(SYNC.maxSaved).map((e) => e.id),
+    ...[...unmerged].filter(([id, at]) => !Object.hasOwn(doc.saved, id) && !(gone[id] >= at)).map(([id]) => id),
+  ])];
   doc.gone = Object.fromEntries(Object.entries(gone).filter(([, at]) => at >= cutoff).sort((a, b) => b[1] - a[1]).slice(0, SYNC.maxGone));
   doc.at = now;
   db.readers[key] = doc;
