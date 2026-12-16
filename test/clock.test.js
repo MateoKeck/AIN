@@ -122,27 +122,29 @@ const removes = `
   withdrawSaved(['d-markets']);
   flushSync();
   console.log(JSON.stringify({ saved: syncRead('owner').saved.map((e) => e.id), removedAt: JSON.parse(readFileSync(syncFile, 'utf8')).withdrawn['d-markets'], others: JSON.parse(readFileSync(syncFile, 'utf8')).withdrawn }));`;
-test('a far-future stamp in a damaged sync file does not put the clock ahead for good', () => {
-  const dir = mkdtempSync(path.join(os.tmpdir(), 'aina-clock-'));
-  try {
-    child(dir, saves.replace('setClock(Date.now() + 3600000);', '')); // an ordinary save, by the wall clock
-    const file = path.join(dir, 'sync.json');
-    const far = Date.now() + 5 * 365 * 86400000;
-    const db = JSON.parse(readFileSync(file, 'utf8'));
-    for (const doc of Object.values(db.readers)) for (const e of Object.values(doc.saved)) e.asOf = far;
-    db.withdrawn = { cother1: far };
-    writeFileSync(file, JSON.stringify(db));
-    const second = child(dir, removes);
-    assert.deepEqual(second.saved, [], 'a copy whose stamp cannot be believed counts as oldest: the removal takes it');
-    // (A new process starts from the mark, which runs up to a minute ahead of the wall clock.)
-    assert.ok(second.others.cother1 < Date.now() + 120000 && second.others.cother1 > Date.now() - 60000, 'a removal dated in the future covers what there is so far, no more');
-    assert.ok(second.removedAt < Date.now() + 3600000, 'the removal is stamped by the clock as it should read');
-    assert.ok(JSON.parse(readFileSync(path.join(dir, 'clock.json'), 'utf8')).upTo < Date.now() + 3600000, 'and so is the mark');
-    // With the mark lost as well, the same holds.
-    rmSync(path.join(dir, 'clock.json'));
-    assert.ok(child(dir, removes).removedAt < Date.now() + 3600000);
-  } finally { rmSync(dir, { recursive: true, force: true }); }
-});
+// A damaged file, in a process of its own each time: once with the clock's mark to go by, once
+// without it (where the bound is the wall clock and a day).
+for (const [name, lose] of [['with the clock’s mark', false], ['with the mark lost as well', true]]) {
+  test('a far-future stamp in a damaged sync file does not put the clock ahead for good: ' + name, () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'aina-clock-'));
+    try {
+      child(dir, saves.replace('setClock(Date.now() + 3600000);', '')); // an ordinary save, by the wall clock
+      const file = path.join(dir, 'sync.json');
+      const far = Date.now() + 5 * 365 * 86400000;
+      const db = JSON.parse(readFileSync(file, 'utf8'));
+      for (const doc of Object.values(db.readers)) for (const e of Object.values(doc.saved)) e.asOf = far;
+      db.withdrawn = { cother1: far };
+      writeFileSync(file, JSON.stringify(db));
+      if (lose) rmSync(path.join(dir, 'clock.json'));
+      const second = child(dir, removes);
+      assert.deepEqual(second.saved, [], 'a copy whose stamp cannot be believed counts as oldest: the removal takes it');
+      // (A new process that has the mark starts from it, up to a minute ahead of the wall clock.)
+      assert.ok(second.others.cother1 < Date.now() + 120000 && second.others.cother1 > Date.now() - 60000, 'a removal dated in the future covers what there is so far, no more');
+      assert.ok(second.removedAt < Date.now() + 3600000, 'the removal is stamped by the clock as it should read');
+      assert.ok(JSON.parse(readFileSync(path.join(dir, 'clock.json'), 'utf8')).upTo < Date.now() + 3600000, 'and so is the mark');
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+}
 
 for (const [name, lose] of [['with the clock’s own mark', false], ['from the readers’ copies alone, when the mark is lost', true]]) {
   test('a new process whose wall clock is behind the stamps already given out still removes what it should: ' + name, () => {
