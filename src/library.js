@@ -160,12 +160,21 @@ export function narrationFor(story, generate) {
  * The deeper briefing for a story (see explore.js), written once per revision of its text and
  * kept with it. Resolves to null when it could not be written; that is remembered too, so a
  * rejected briefing is not paid for again on every request.
+ *
+ * `story` is the revision the reader is being shown and `c` the cluster the briefing is written
+ * from. A briefing is read from the record, kept in it and handed back only while the record is
+ * still at that revision and still rests on those facts. If it has moved on (a newer write, an
+ * editor's correction, before this call or while the model was writing), the answer is null:
+ * the page stands without a briefing, and the next request writes one from the newer facts.
  */
-export function depthFor(story, generate, now = Date.now()) {
+export function depthFor(story, c, generate, now = Date.now()) {
   const r = Object.hasOwn(db.stories, story.id) ? db.stories[story.id] : null;
   if (!r || !r.body) return generate().catch(() => null);
+  const material = JSON.stringify(factsOf(c));
   const textAt = r.body.generatedAt || 0;
   const version = r.version;
+  const current = () => r.version === version && (r.body?.generatedAt || 0) === textAt && r.material === material && !r.correction;
+  if (version !== story.version || !current()) return Promise.resolve(null);
   const d = r.depth;
   if (d && d.version === version && d.textAt === textAt && (d.value || now - d.generatedAt < LIBRARY.retryFailedAfterMs)) { meter.cache('depth', true); return Promise.resolve(d.value); }
   const key = 'd|' + story.id + '|' + version + '|' + textAt;
@@ -174,8 +183,10 @@ export function depthFor(story, generate, now = Date.now()) {
   const p = generate()
     .catch((e) => { console.warn(`[library] deeper briefing rejected for ${story.id}: ${e.message}`); return null; })
     .then((value) => {
-      // Kept only if the text it was written for is still the text: a rewrite or a correction made meanwhile redoes it.
-      if ((r.body?.generatedAt || 0) === textAt && r.version === version) { r.depth = { value, version, textAt, generatedAt: Date.now() }; touch(); }
+      // The text it was written for is no longer the text: it is neither kept nor shown.
+      if (!current()) return null;
+      r.depth = { value, version, textAt, generatedAt: Date.now() };
+      touch();
       return value;
     }).finally(() => inflight.delete(key));
   inflight.set(key, p);

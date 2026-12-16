@@ -266,8 +266,10 @@ async function handleApi(req, url, res, session) {
   }
   if (p === '/api/more') {
     // "Continue reading": a page of today's other stories, with how many are left after it.
+    // `seen` lists the stories already on the reader's page; `offset` is the older way of asking, by count.
     const offset = Number(url.searchParams.get('offset'));
-    return json(req, res, 200, await moreFor(parseProfile(url.searchParams), { offset: Number.isInteger(offset) && offset >= 0 && offset <= 5000 ? offset : 0, limit: MORE_PAGE }));
+    const seen = url.searchParams.has('seen') ? url.searchParams.get('seen').split(',').filter((id) => STORY_ID.test(id)).slice(0, 500) : null;
+    return json(req, res, 200, await moreFor(parseProfile(url.searchParams), { offset: Number.isInteger(offset) && offset >= 0 && offset <= 5000 ? offset : 0, limit: MORE_PAGE, seen }));
   }
   if (p === '/api/story/more') {
     // "Read more about this" and "More like this", for one story.
