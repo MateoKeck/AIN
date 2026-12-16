@@ -43,10 +43,12 @@ export const prefs = {
 // The settings that follow a reader to their other devices. The colour theme stays per device.
 export const CARRIED = ['topics', 'interests', 'described', 'general', 'count', 'visual', 'autoplay', 'length', 'skipSeen', 'speed', 'onboarded'];
 export const carried = (p) => Object.fromEntries(CARRIED.map((k) => [k, p[k]]));
-// on: this device takes part. since: when it was switched on here. prefsAt: when the settings last
-// changed. gone: saved stories removed here (id -> when), so another device does not bring them back.
+// on: this device takes part. who: the tag of the reader who switched it on here (the browser's
+// storage outlives a sign-in, so "on" alone would let the next person to sign in sync as the
+// last). since: when it was switched on here. prefsAt: when the settings last changed.
+// gone: saved stories removed here (id -> when), so another device does not bring them back.
 export const syncState = {
-  get() { return { on: false, since: 0, prefsAt: 0, gone: {}, ...get('de:sync', {}) }; },
+  get() { return { on: false, who: null, since: 0, prefsAt: 0, gone: {}, ...get('de:sync', {}) }; },
   set(patch) { const s = { ...this.get(), ...patch }; put('de:sync', s); return s; },
 };
 
