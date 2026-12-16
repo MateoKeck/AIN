@@ -1,7 +1,7 @@
 // One personalized daily edition, four ways to follow it: Read, Listen, Watch, Scroll.
 // This file loads the edition once and hands the SAME stories to every format.
 import { $, h, api, ago, icon, setIcon, statusOf, extLink, seenTag } from './dom.js';
-import { prefs, seen, saved, requestOrder, visits, typedSubjects, newestCopy } from './store.js';
+import { prefs, seen, saved, requestOrder, visits, typedSubjects, newestCopy, sameSubject } from './store.js';
 import { Player } from './player.js';
 import { renderRead } from './read.js';
 import { createReader } from './article.js';
@@ -402,7 +402,7 @@ async function depth(id) {
   return d;
 }
 // Declared as functions (not constants) because `ctx`, built at the top of this file, names them.
-function sameTerm(a, b) { return a.trim().toLowerCase() === b.trim().toLowerCase(); }
+const sameTerm = sameSubject;
 function following(name) { return (prefs.get().interests || []).some((i) => sameTerm(i, name)); }
 /**
  * Follow or stop following a subject. This is the only way the edition learns what a reader

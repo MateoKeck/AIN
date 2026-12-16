@@ -186,6 +186,9 @@ export function webLink(url) {
   try { const u = new URL(String(url || '')); return u.protocol === 'https:' || u.protocol === 'http:' ? u.href : ''; } catch { return ''; }
 }
 
+/** Whether two typed subjects are the same one: case aside, and however an accent was typed (one letter, or a letter and a mark). */
+export const sameSubject = (a, b) => String(a).trim().toLowerCase().normalize('NFC') === String(b).trim().toLowerCase().normalize('NFC');
+
 /**
  * What Settings keeps of the two lists a reader types: at most `max` of each. A subject in both
  * is followed, since asking for more of something outranks asking for less. That is judged by
@@ -193,7 +196,7 @@ export function webLink(url) {
  * followed, so it must not cancel its mute either.
  */
 export function typedSubjects(interestsText, mutesText, max = 12) {
-  const same = (a, b) => a.trim().toLowerCase() === b.trim().toLowerCase();
+  const same = (a, b) => sameSubject(a, b);
   const interests = String(interestsText || '').split(',').map((s) => s.trim()).filter(Boolean).slice(0, max);
   const mutes = String(mutesText || '').split(',').map((s) => s.trim().toLowerCase()).filter((m) => m && !interests.some((i) => same(i, m))).slice(0, max);
   return { interests, mutes };
