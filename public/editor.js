@@ -88,24 +88,32 @@ $('edTokenForm').addEventListener('submit', async (e) => {
 });
 
 $('edSignOut').addEventListener('click', async () => {
-  await act(() => call('/api/admin/session', { method: 'DELETE' }));
+  // Only once the server has ended the session: if the request failed, the browser still holds a
+  // valid session, and saying "locked" would be untrue. The error stays on screen instead.
+  if (!(await act(() => call('/api/admin/session', { method: 'DELETE' })))) return;
   for (const k of ['library', 'publishers', 'invites', 'costs', 'newCode']) state[k] = null;
   fill($('edPanel'));
   showGate('signin', 'The console is locked on this browser. Enter the admin token to open it again.');
 });
 
 // ---- loading -------------------------------------------------------------------------
+// Each loader returns what it fetched; `load` puts it into the shared state only if it is still the newest request.
 const LOADERS = {
-  stories: async () => { [state.library, state.publishers] = await Promise.all([call('/api/admin/library'), call('/api/admin/publishers').then((r) => r.publishers)]); },
-  removed: async () => { state.library = await call('/api/admin/library'); },
-  publishers: async () => { state.publishers = (await call('/api/admin/publishers')).publishers; },
-  invites: async () => { state.invites = await call('/api/admin/invites'); },
-  costs: async () => { state.costs = await call('/api/admin/costs?days=30'); },
+  stories: async () => { const [library, publishers] = await Promise.all([call('/api/admin/library'), call('/api/admin/publishers').then((r) => r.publishers)]); return { library, publishers }; },
+  removed: async () => ({ library: await call('/api/admin/library') }),
+  publishers: async () => ({ publishers: (await call('/api/admin/publishers')).publishers }),
+  invites: async () => ({ invites: await call('/api/admin/invites') }),
+  costs: async () => ({ costs: await call('/api/admin/costs?days=30') }),
 };
 async function load(tab = state.tab) {
   const mine = ++state.loading;
-  try { await LOADERS[tab](); } catch (e) { if (!(e instanceof Locked)) say(e.message, 'bad'); return; }
-  if (mine === state.loading && tab === state.tab) render(); // a newer load, or another tab, has the page now
+  let got;
+  try { got = await LOADERS[tab](); } catch (e) { if (!(e instanceof Locked)) say(e.message, 'bad'); return; }
+  // A newer load has the page now. An older answer must not replace what that one fetched, or a
+  // story an editor has just removed could be listed again.
+  if (mine !== state.loading) return;
+  Object.assign(state, got);
+  if (tab === state.tab) render();
 }
 
 function selectTab(tab, { focus = false } = {}) {
@@ -291,6 +299,7 @@ async function createInvite(name, button) {
   if (!out) return;
   state.newCode = { name: out.invite.name, code: out.code };
   say('');
+  render(); // the code is shown now: it exists only here, and a failed refresh of the list must not hide it
   await load();
 }
 async function copyCode() {

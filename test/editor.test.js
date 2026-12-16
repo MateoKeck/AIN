@@ -76,8 +76,22 @@ test('sameOrigin reads what the browser says about the request', () => {
   assert.equal(sameOrigin(r({ 'sec-fetch-site': 'same-origin' })), true);
   assert.equal(sameOrigin(r({ 'sec-fetch-site': 'none' })), false, 'typed into the address bar: not a page of ours');
   assert.equal(sameOrigin(r({ 'sec-fetch-site': 'cross-site', origin: 'https://app.example', host: 'app.example' })), false, 'the browser’s own verdict wins');
-  assert.equal(sameOrigin(r({ origin: 'https://app.example', host: 'app.example' })), true);
-  assert.equal(sameOrigin(r({ origin: 'https://app.example:8443', host: 'app.example' })), false);
+  // Older browsers send no verdict: the origin itself is compared, scheme, host and port.
+  const tls = (headers) => ({ headers, socket: { encrypted: true } });
+  assert.equal(sameOrigin(tls({ origin: 'https://app.example', host: 'app.example' })), true);
+  assert.equal(sameOrigin(tls({ origin: 'http://app.example', host: 'app.example' })), false, 'the plain-http site of the same name is another origin');
+  assert.equal(sameOrigin(r({ origin: 'http://localhost:3000', host: 'localhost:3000' })), true);
+  assert.equal(sameOrigin(r({ origin: 'https://app.example', host: 'app.example' })), false, 'a plain connection is not the https origin');
+  // Behind our own proxy the scheme is the one it reports, believed only when TRUST_PROXY says so.
+  assert.equal(sameOrigin(r({ origin: 'https://app.example', host: 'app.example', 'x-forwarded-proto': 'https' }), true), true);
+  assert.equal(sameOrigin(r({ origin: 'https://app.example', host: 'app.example', 'x-forwarded-proto': 'http, https' }), true), true, 'the entry our proxy appended');
+  assert.equal(sameOrigin(r({ origin: 'http://app.example', host: 'app.example', 'x-forwarded-proto': 'https' }), true), false);
+  assert.equal(sameOrigin(r({ origin: 'https://app.example', host: 'app.example', 'x-forwarded-proto': 'https' }), false), false, 'a header anyone can send is not believed');
+  assert.equal(sameOrigin(tls({ origin: 'https://app.example:8443', host: 'app.example' })), false);
+  // With the public address configured, that is the origin, whatever the request's headers claim.
+  assert.equal(sameOrigin(r({ origin: 'https://news.example', host: 'internal:3000' }), false, 'https://news.example'), true);
+  assert.equal(sameOrigin(r({ origin: 'http://news.example', host: 'news.example', 'x-forwarded-proto': 'http' }), true, 'https://news.example'), false);
+  assert.equal(sameOrigin(r({ origin: 'https://evil.example', host: 'evil.example' }), true, 'https://news.example'), false);
   assert.equal(sameOrigin(r({ origin: 'null', host: 'app.example' })), false);
   assert.equal(sameOrigin(r({ origin: 'https://app.example' })), false);
   assert.equal(sameOrigin(r({})), false);
@@ -88,7 +102,9 @@ test('an editor session expires, and locking the console ends it on this browser
   const cookie = adminCookie(false, t).split(';')[0];
   assert.equal(validAdminSession(cookie, t + 7 * 3600 * 1000), true);
   assert.equal(validAdminSession(cookie, t + 9 * 3600 * 1000), false, 'eight hours');
-  assert.equal(validAdminSession(cookie.replace(/\.\w/, '.x'), t), false);
+  const tampered = cookie.replace(/\.(.)/, (_, c) => `.${c === 'x' ? 'y' : 'x'}`); // always a different first character
+  assert.notEqual(tampered, cookie);
+  assert.equal(validAdminSession(tampered, t), false);
   assert.equal(validAdminSession(cookie + '.extra', t), false);
   assert.match(adminCookie(true, t), /; Secure$/);
   const out = await req('/api/admin/session', { method: 'DELETE', cookie: await signIn(), headers: PAGE });
