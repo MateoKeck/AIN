@@ -278,7 +278,7 @@ function openPrefs() {
       const want = $('syncOn').checked;
       if (state.config.sync && want !== syncOn()) {
         try {
-          if (want) { await startSync(); toast('Your settings and saved stories now follow you to your other devices.'); }
+          if (want) { const out = await startSync(); toast(out.over ? overNote(out.over) : 'Your settings and saved stories now follow you to your other devices.'); }
           else { await stopSync(); toast('Sync is off and the copy on the server is deleted.'); }
         } catch { toast(want ? 'Could not switch sync on. Check your connection and try again.' : 'Could not switch sync off. Check your connection and try again.'); }
       }
@@ -372,6 +372,9 @@ function afterReading() {
   state.followed = false;
   loadEdition();
 }
+
+/** Said when the reader's devices hold more saved stories between them than sync carries. Nothing is deleted. */
+function overNote(n) { return `Sync carries your 100 most recent saved stories. ${n} older ${n === 1 ? 'one stays' : 'ones stay'} on this device only.`; }
 
 // ---- the record of what editors changed -------------------------------------------
 const CHANGE_KIND = { correction: 'Correction', lifted: 'Correction lifted', removed: 'Story removed', publisher: 'Publisher removed' };
@@ -482,6 +485,7 @@ async function main() {
   document.querySelectorAll('.tabs a, .brand').forEach((a) => a.addEventListener('click', (e) => { e.preventDefault(); switchTab(a.dataset.tab || 'read'); }));
   window.addEventListener('hashchange', () => { const t = location.hash.slice(1); if (TABS.includes(t) && t !== state.tab) switchTab(t, { push: false }); });
   window.addEventListener('de:saved', paintSavedCount);
+  window.addEventListener('de:saved-full', (e) => toast(`You have ${e.detail.max} saved stories, the most that are kept. Remove one to save another.`));
   paintSavedCount();
 
   // Settings and saved stories that follow the reader between devices, if they switched that on.
@@ -489,8 +493,9 @@ async function main() {
     // Sync was on in this browser for a different sign-in: it is off for this one until they choose it.
     if (syncAs(state.config.syncAs)) toast('Sync is off on this device: it was switched on under a different sign-in. You can switch it on in Preferences.');
     watchForChanges();
-    onSynced(async ({ prefsChanged, stopped }) => {
+    onSynced(async ({ prefsChanged, stopped, over }) => {
       if (stopped) return toast('Sync was switched off from another device. This device keeps its own settings.');
+      if (over && !state.toldOver) { state.toldOver = true; toast(overNote(over)); } // once a visit to the app, not at every sync
       if (!prefsChanged) return;
       // Before the first edition is on the page: if it is already being built, it is from the settings as they were.
       if (!state.started) { state.lateSync = true; return; }
