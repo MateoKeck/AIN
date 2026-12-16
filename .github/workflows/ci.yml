@@ -1,0 +1,51 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [20, 22, 24]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+      # No install step: the app has no dependencies.
+      - name: Tests
+        run: npm test
+      - name: Browser modules parse
+        run: |
+          for f in public/*.js; do node --check "$f"; done
+      - name: Licence table is current
+        run: |
+          npm run sources-doc
+          git diff --exit-code -- docs/SOURCES.md
+
+  image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Container builds and starts
+        run: |
+          docker build -t aina:ci .
+          docker run -d --name aina -e ACCESS_CODE=ci-check-code -p 3000:3000 aina:ci
+          for i in $(seq 1 20); do
+            if curl -fsS http://127.0.0.1:3000/login > /dev/null; then exit 0; fi
+            sleep 1
+          done
+          docker logs aina
+          exit 1
