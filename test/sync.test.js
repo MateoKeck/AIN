@@ -10,10 +10,10 @@ const { SOURCES } = await import('../src/sources.js');
 const { toArticle } = await import('../src/ingest.js');
 const { setArticles, getState } = await import('../src/pipeline.js');
 const { start, server } = await import('../src/server.js');
-const { createInvite, resetInvites, revokeInvite, markInvitesUnread, reloadInvitesFromDisk, invitesLoaded } = await import('../src/invites.js');
+const { createInvite, resetInvites, revokeInvite, markInvitesUnread, reloadInvitesFromDisk, invitesLoaded, invitesUnconfirmed, inviteForCode, flushInvites } = await import('../src/invites.js');
 const { resetAttempts, readerTag, serverSecret } = await import('../src/auth.js');
 const crypto = await import('node:crypto');
-const { SYNC, syncMerge, syncRead, syncStats, resetSync, flushSync, reloadSyncFromDisk, pruneSync, syncStop, syncForget, forgetInactive, withdrawSaved, setSyncWriter, syncSavePending, syncFile } = await import('../src/sync.js');
+const { SYNC, syncMerge, syncRead, syncStats, resetSync, flushSync, reloadSyncFromDisk, pruneSync, syncStop, syncForget, forgetInactive, withdrawSaved, publishedAgain, setSyncWriter, syncSavePending, syncFile } = await import('../src/sync.js');
 const http = await import('node:http');
 const { readFileSync, writeFileSync, readdirSync, rmSync } = await import('node:fs');
 const { join } = await import('node:path');
@@ -27,8 +27,11 @@ const { port } = await start(0, '127.0.0.1');
 const base = `http://127.0.0.1:${port}`;
 const PAGE = { 'sec-fetch-site': 'same-origin' }; // what a browser adds to a request made by one of our own pages
 const signIn = async (code) => (await fetch(base + '/api/login', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ code }) })).headers.get('set-cookie').split(';')[0];
-const call = async (cookie, method = 'GET', body, headers = PAGE) => {
-  const r = await fetch(base + '/api/sync', { method, headers: { ...(cookie ? { cookie } : {}), ...(body ? { 'content-type': 'application/json' } : {}), ...headers }, body: body ? JSON.stringify(body) : undefined });
+// Our own page says whose copy it means: the tag it was given in /api/config (see handleSync).
+const tagOf = async (cookie) => (await (await fetch(base + '/api/config', { headers: { cookie } })).json()).syncAs;
+const call = async (cookie, method = 'GET', body, headers = PAGE, as) => {
+  const tag = as !== undefined ? as : cookie && method !== 'GET' ? await tagOf(cookie) : null;
+  const r = await fetch(base + '/api/sync', { method, headers: { ...(cookie ? { cookie } : {}), ...(body ? { 'content-type': 'application/json' } : {}), ...(tag ? { 'x-aina-reader': tag } : {}), ...headers }, body: body ? JSON.stringify(body) : undefined });
   return { status: r.status, body: await r.json().catch(() => null) };
 };
 const prefs = (over = {}) => ({ topics: ['world', 'science'], interests: ['interest rates'], described: 'world news and science', general: 'balanced', count: 12, visual: 'balanced', autoplay: false, length: 'standard', skipSeen: true, speed: 1, onboarded: true, ...over });
@@ -228,10 +231,115 @@ test('an editor’s removal holds for a device that was offline, for a copy that
   // A reader's own removal is different: saving it again afterwards keeps it (covered above); and the memory of removals is bounded.
   flushSync(); reloadSyncFromDisk();
   assert.deepEqual(ids((await call(dana, 'POST', { since: now, prefs: prefs(), prefsAt: now - 9000, saved: [story('cgone1', now - 1)], gone: {} })).body), ['ckeep1'], 'remembered across a restart');
-  assert.ok(SYNC.withdrawnDays >= 90 && SYNC.maxWithdrawn >= 1000, 'kept far longer than a story stays in the newsroom, and not without limit');
-  pruneSync(Date.now() + (SYNC.withdrawnDays + 1) * 86400000);
+  // Time passing does not undo it: a device may stay away for years.
+  pruneSync(Date.now() + 5 * 365 * 86400000);
   flushSync(); reloadSyncFromDisk();
-  assert.deepEqual(JSON.parse(readFileSync(join(DATA_DIR, 'sync.json'), 'utf8')).withdrawn, {}, 'and then forgotten');
+  assert.equal(JSON.parse(readFileSync(join(DATA_DIR, 'sync.json'), 'utf8')).withdrawn.cgone1, now - 20000, 'still on record');
+  assert.deepEqual(ids((await call(dana, 'POST', { since: now, prefs: prefs(), prefsAt: now - 9000, saved: [story('cgone1', now - 50000)], gone: {} })).body), ['ckeep1']);
+});
+
+test('an editor’s removal does not depend on the device’s clock: the answer names the story, whatever time it carries', async () => {
+  await call(dana, 'POST', { enable: true, since: now, prefs: prefs(), prefsAt: now, saved: [story('ckeep1', now - 40000)], gone: {} });
+  withdrawSaved(['cfast1', 'cfast2'], now - 20000);
+  // A phone whose clock runs a day fast says it saved both tomorrow. One it sends, one it only names.
+  const ahead = now + 86400000;
+  const back = (await call(dana, 'POST', { since: now, prefs: prefs(), prefsAt: now, saved: [story('cfast1', ahead), story('ckeep1', now - 40000)], held: [['cfast2', ahead], ['cother1', ahead]], gone: {} })).body;
+  assert.deepEqual([...back.withdrawn].sort(), ['cfast1', 'cfast2'], 'named outright, apart from the reader’s own removals');
+  assert.deepEqual(ids(back), ['ckeep1']);
+  assert.equal('withdrawn' in (await call(dana, 'POST', { since: now, prefs: prefs(), prefsAt: now, saved: [story('ckeep1', now - 40000)], gone: {} })).body, false, 'nothing to name when nothing was removed');
+  // The page applies that list without looking at its own timestamps.
+  const store = readFileSync(new URL('../public/store.js', import.meta.url), 'utf8');
+  assert.match(store, /!all\[id\] && !down\.has\(id\) && !\(gone\[id\] >= s\.savedAt\)/);
+});
+
+test('a story that is published again can be saved again, but the copy saved before its removal stays gone', async () => {
+  await call(dana, 'POST', { enable: true, since: now, prefs: prefs(), prefsAt: now, saved: [story('cback1', now - 60000)], gone: {} });
+  withdrawSaved(['cback1'], now - 30000);
+  assert.deepEqual(ids((await call(dana, 'GET')).body), []);
+  // An editor restores it (or it was rewritten without a removed publisher): the newsroom publishes it again.
+  assert.equal(publishedAgain(['cback1', 'cnever1']), 1);
+  assert.equal(publishedAgain(['cback1']), 0, 'once');
+  // Saved afresh, from the story as it stands now: kept.
+  const fresh = (await call(dana, 'POST', { since: now, prefs: prefs(), prefsAt: now, saved: [story('cback1', now - 1000)], gone: {} })).body;
+  assert.deepEqual(ids(fresh), ['cback1']);
+  assert.equal('withdrawn' in fresh, false);
+  // Omar's phone was offline all along and still has the text that was taken down.
+  const stale = (await call(omar, 'POST', { enable: true, since: now, prefs: prefs(), prefsAt: now, saved: [story('cback1', now - 60000)], gone: {} })).body;
+  assert.deepEqual(ids(stale), [], 'the old copy is not accepted');
+  assert.deepEqual(stale.withdrawn, ['cback1'], 'and the phone is told to drop it');
+  // The same when the phone only names it.
+  assert.deepEqual((await call(omar, 'POST', { since: now, prefs: prefs(), prefsAt: now, saved: [], held: [['cback1', now - 60000]], gone: {} })).body.withdrawn, ['cback1']);
+  assert.equal('withdrawn' in (await call(omar, 'POST', { since: now, prefs: prefs(), prefsAt: now, saved: [], held: [['cback1', now - 500]], gone: {} })).body, false);
+  // Removed a second time, it is down again for everyone, the fresh save included.
+  withdrawSaved(['cback1'], now - 100);
+  assert.deepEqual(ids((await call(dana, 'GET')).body), []);
+  flushSync(); reloadSyncFromDisk();
+  const file = JSON.parse(readFileSync(join(DATA_DIR, 'sync.json'), 'utf8'));
+  assert.equal(file.withdrawn.cback1, now - 100);
+  assert.equal(file.before.cback1, now - 30000, 'both facts survive a restart');
+});
+
+test('the newsroom tells the sync store what it publishes: a restored story is saveable again', async () => {
+  const { removeStory, restoreStory } = await import('../src/library.js');
+  const { recluster } = await import('../src/pipeline.js');
+  const live = getState().assessed.find((c) => c.status !== 'excluded');
+  removeStory(live.id, { urls: live.articles.map((a) => a.url), exists: true });
+  recluster();
+  await call(dana, 'POST', { enable: true, since: now, prefs: prefs(), prefsAt: now, saved: [], gone: {} });
+  assert.deepEqual((await call(dana, 'POST', { since: now, prefs: prefs(), prefsAt: now, saved: [story(live.id, Date.now())], gone: {} })).body.withdrawn, [live.id], 'down: not saveable');
+  assert.ok(restoreStory(live.id));
+  recluster();
+  assert.ok(getState().assessed.some((c) => c.id === live.id), 'published again');
+  await new Promise((r) => setTimeout(r, 5));
+  assert.deepEqual(ids((await call(dana, 'POST', { since: now, prefs: prefs(), prefsAt: now, saved: [story(live.id, Date.now())], gone: {} })).body), [live.id], 'and saveable again');
+});
+
+test('beyond the number of removals kept one by one, a story saved that long ago is left on the device rather than taken', () => {
+  resetSync();
+  const t = now - 90 * 86400000;
+  // More removals than are listed: the oldest fall off the list, and the store remembers up to when.
+  withdrawSaved(Array.from({ length: SYNC.maxWithdrawn }, (_, i) => 'cw' + String(i).padStart(5, '0')), t + 1000);
+  withdrawSaved(['cold01', 'cold02'], t);
+  const out = syncMerge('owner', { enable: true, since: now, prefs: prefs(), prefsAt: now, saved: [story('cold01', t - 5000), story('cold03', t - 5000), story('cnew01', t + 5000), story('cw00007', t - 9)] }, now);
+  assert.deepEqual(ids(out), ['cnew01'], 'saved after that time: taken as usual');
+  assert.deepEqual([...out.over].sort(), ['cold01', 'cold03'], 'saved by then: its removal may be one no longer listed, so it stays on the device only');
+  assert.deepEqual(out.withdrawn, ['cw00007'], 'a removal that is still listed is still enforced');
+  // A story the copy already holds is not put out by the floor.
+  resetSync();
+  syncMerge('owner', { enable: true, since: now, prefs: prefs(), prefsAt: now, saved: [story('cheld9', t - 5000)] }, now);
+  withdrawSaved(Array.from({ length: SYNC.maxWithdrawn + 1 }, (_, i) => 'cx' + String(i).padStart(5, '0')), t);
+  assert.deepEqual(ids(syncMerge('owner', { since: now, prefs: prefs(), prefsAt: now, saved: [story('cheld9', t - 5000)] }, now + 1)), ['cheld9']);
+});
+
+test('a stop marker without a real time is not taken for a copy', async () => {
+  const warn = console.warn;
+  console.warn = () => {};
+  try {
+    writeFileSync(join(DATA_DIR, 'sync.json'), JSON.stringify({ readers: { owner: { stoppedAt: 0 }, '0123456789': { stoppedAt: -5 }, abcdef0123: { stoppedAt: 0, saved: {}, gone: {} } }, withdrawn: {} }));
+    reloadSyncFromDisk();
+    assert.deepEqual(syncRead('owner'), { on: false });
+    assert.deepEqual(syncRead('0123456789'), { on: false });
+    assert.equal(syncRead('abcdef0123').on, true, 'a copy that also carries a zero stop time is a copy');
+    assert.equal(syncStats().readers, 1);
+    assert.equal(withdrawSaved(['caaa1']), 0, 'walking every copy does not trip over them');
+  } finally { console.warn = warn; resetSync(); flushSync(); }
+});
+
+test('a tab left open while someone else signs in on the same browser cannot touch their copy', async () => {
+  const danaTag = await tagOf(dana), omarTag = await tagOf(omar);
+  await call(omar, 'POST', { enable: true, since: now, prefs: prefs({ count: 20 }), prefsAt: now, saved: [story('comar1', now - 1000)], gone: {} });
+  // Dana's tab still thinks it is Dana, but the browser's cookie is Omar's now.
+  const stale = await call(omar, 'POST', { since: now, prefs: prefs({ count: 6 }), prefsAt: now + 1, saved: [story('cdana1', now - 500)], gone: { comar1: now } }, PAGE, danaTag);
+  assert.equal(stale.status, 409);
+  assert.equal(stale.body.other, true);
+  assert.equal((await call(omar, 'DELETE', undefined, PAGE, danaTag)).status, 409, 'nor delete it');
+  assert.equal((await call(omar, 'GET', undefined, PAGE, danaTag)).status, 409, 'nor read it into her settings');
+  assert.equal((await call(omar, 'POST', { since: now, prefs: prefs(), prefsAt: now, saved: [], gone: {} }, PAGE, '')).status, 409, 'a request that does not say who it is for changes nothing');
+  const kept = (await call(omar, 'GET')).body;
+  assert.deepEqual(ids(kept), ['comar1']);
+  assert.equal(kept.prefs.count, 20);
+  // Omar's own page is unaffected.
+  assert.equal((await call(omar, 'POST', { since: now, prefs: prefs({ count: 20 }), prefsAt: now, saved: [story('comar1', now - 1000)], gone: {} }, PAGE, omarTag)).status, 200);
 });
 
 test('a deletion that cannot be written to disk is reported, retried, and does not come back after a restart', async () => {
@@ -285,8 +393,9 @@ test('a request whose invite is revoked while its body is still arriving does no
   const { invite, code } = createInvite('Priya');
   const priya = await signIn(code);
   const body = JSON.stringify({ enable: true, since: now, prefs: prefs(), prefsAt: now, saved: [story('caaa1', now - 1000)], gone: {} });
+  const tag = await tagOf(priya);
   const answer = new Promise((resolve, reject) => {
-    const req = http.request(base + '/api/sync', { method: 'POST', headers: { cookie: priya, 'content-type': 'application/json', 'content-length': Buffer.byteLength(body), ...PAGE } }, (res) => { res.resume(); res.on('end', () => resolve(res.statusCode)); });
+    const req = http.request(base + '/api/sync', { method: 'POST', headers: { cookie: priya, 'content-type': 'application/json', 'content-length': Buffer.byteLength(body), 'x-aina-reader': tag, ...PAGE } }, (res) => { res.resume(); res.on('end', () => resolve(res.statusCode)); });
     req.on('error', reject);
     req.write(body.slice(0, 20)); // the session is checked; the rest of the body is still on its way
     setTimeout(() => { assert.ok(revokeInvite(invite.id)); req.end(body.slice(20)); }, 60);
@@ -412,6 +521,52 @@ test('an invite file that is not an invite list is never taken for an empty one'
   } finally { console.warn = warn; for (const f of kept()) rmSync(join(DATA_DIR, f)); rmSync(file, { force: true }); resetInvites(); }
 });
 
+test('a list recovered from a damaged invite file stays unconfirmed across restarts, until an editor confirms it', async () => {
+  const file = join(DATA_DIR, 'invites.json');
+  const kept = () => readdirSync(DATA_DIR).filter((f) => f.startsWith('invites.json.bad-'));
+  const admin = (path, method = 'POST') => fetch(base + path, { method, headers: { 'content-type': 'application/json', 'x-admin-token': 'sync-admin-token-123' }, body: method === 'POST' ? '{}' : undefined }).then(async (r) => ({ status: r.status, body: await r.json() }));
+  const warn = console.warn;
+  console.warn = () => {};
+  try {
+    // Two invited readers who sync. Then the file is damaged: Ana's entry survives, Ben's does not.
+    const ana = createInvite('Ana'), ben = createInvite('Ben');
+    for (const who of [ana, ben]) syncMerge(who.invite.id, { enable: true, since: now, prefs: prefs(), prefsAt: now, saved: [story('caac1', now - 1000)] }, now);
+    flushInvites();
+    const good = JSON.parse(readFileSync(file, 'utf8'));
+    assert.equal('unconfirmed' in good, false, 'a healthy list carries no mark');
+    writeFileSync(file, JSON.stringify({ invites: good.invites.map((i) => (i.id === ben.invite.id ? { id: i.id, name: 'Ben' } : i)) }));
+    reloadInvitesFromDisk();
+    assert.equal(invitesLoaded(), false);
+    assert.equal(invitesUnconfirmed(), true);
+    assert.equal(inviteForCode(ana.code).id, ana.invite.id, 'whoever can be made out can still sign in');
+    assert.equal(inviteForCode(ben.code), null);
+
+    // Ordinary work goes on, and is saved: a new invite, a revocation.
+    const cy = createInvite('Cy');
+    assert.equal(JSON.parse(readFileSync(file, 'utf8')).unconfirmed, true, 'the saved list says it has not been confirmed');
+    // A restart finds a file that looks fine, and still concludes nothing from it.
+    reloadInvitesFromDisk();
+    assert.equal(invitesLoaded(), false);
+    assert.equal(forgetInactive(), 0);
+    assert.equal(syncRead(ben.invite.id).on, true, 'Ben’s copy is still there');
+    assert.equal(inviteForCode(cy.code).id, cy.invite.id);
+    const listed = await admin('/api/admin/invites', 'GET');
+    assert.equal(listed.body.unconfirmed, true);
+    assert.match(listed.body.note, /invites-confirm/);
+
+    // An editor has looked: the list is complete. Only now do copies that belong to nobody on it go.
+    const done = await admin('/api/admin/invites-confirm');
+    assert.deepEqual(done.body, { ok: true, confirmed: true, forgotten: 1 });
+    assert.equal(syncRead(ben.invite.id).on, false);
+    assert.equal(syncRead(ana.invite.id).on, true);
+    assert.equal('unconfirmed' in JSON.parse(readFileSync(file, 'utf8')), false);
+    reloadInvitesFromDisk();
+    assert.equal(invitesLoaded(), true);
+    assert.equal('unconfirmed' in (await admin('/api/admin/invites', 'GET')).body, false);
+    assert.deepEqual((await admin('/api/admin/invites-confirm')).body, { ok: true, confirmed: false, forgotten: 0 }, 'nothing to confirm the second time');
+  } finally { console.warn = warn; for (const f of kept()) rmSync(join(DATA_DIR, f)); rmSync(file, { force: true }); resetInvites(); }
+});
+
 test('stories a device has but does not upload: every one not carried is named, and an editor’s removal still reaches them', () => {
   resetSync();
   const key = 'owner';
@@ -425,15 +580,15 @@ test('stories a device has but does not upload: every one not carried is named, 
   assert.equal(new Set(out.over).size, out.over.length);
   // An editor removes one from the unmerged tail and one the device only names.
   withdrawSaved([many[3].id, 'cheld1'], now);
-  const next = syncMerge(key, { since: now, prefs: prefs(), prefsAt: now, saved: newestFirst, held: ['cheld1', 'cheld2', 'not an id', 7], gone: {} }, now + 1);
+  const next = syncMerge(key, { since: now, prefs: prefs(), prefsAt: now, saved: newestFirst, held: [['cheld1', now - 1000], ['cheld2', now - 1000], ['not an id', now], 7, 'cheld1'], gone: {} }, now + 1);
   assert.ok(next.gone[many[3].id] && next.gone.cheld1, 'both come back as removed');
   assert.ok(!next.over.includes(many[3].id), 'removed, so not "kept on the device"');
   assert.equal('cheld2' in next.gone, false, 'a story that was not removed is left alone');
   assert.equal(next.saved.length, SYNC.maxSaved, 'naming a story does not put it in the copy');
   // The list of names is bounded like everything else.
-  const lots = Array.from({ length: SYNC.maxHeld + 5 }, (_, i) => 'cz' + String(i).padStart(5, '0'));
-  withdrawSaved([lots.at(-1)], now);
-  assert.equal(lots.at(-1) in syncMerge(key, { since: now, prefs: prefs(), prefsAt: now, saved: [], held: lots, gone: {} }, now + 2).gone, false);
+  const lots = Array.from({ length: SYNC.maxHeld + 5 }, (_, i) => ['cz' + String(i).padStart(5, '0'), now - 1000]);
+  withdrawSaved([lots.at(-1)[0]], now);
+  assert.equal(lots.at(-1)[0] in syncMerge(key, { since: now, prefs: prefs(), prefsAt: now, saved: [], held: lots, gone: {} }, now + 2).gone, false);
 });
 
 test('there is room for a fixed number of readers, and the answer says so', () => {

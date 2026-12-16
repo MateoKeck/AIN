@@ -313,8 +313,8 @@ function openPrefs() {
       if (state.config.sync && want !== syncOn()) {
         try {
           if (want) { const out = await startSync(); toast(out.over ? overNote(out.over) : 'Your settings and saved stories now follow you to your other devices.'); }
-          else { await stopSync(); toast('Sync is off and the copy on the server is deleted.'); }
-        } catch { toast(want ? 'Could not switch sync on. Check your connection and try again.' : 'Could not switch sync off. Check your connection and try again.'); }
+          else { const out = await stopSync(); toast(out.other ? OTHER_READER : 'Sync is off and the copy on the server is deleted.'); }
+        } catch (e) { toast(e?.other ? OTHER_READER : want ? 'Could not switch sync on. Check your connection and try again.' : 'Could not switch sync off. Check your connection and try again.'); }
       }
       resolve(true);
     }, { once: true });
@@ -426,6 +426,8 @@ function afterReading() {
 }
 
 /** Said when the reader's devices hold more saved stories between them than sync carries. Nothing is deleted. */
+// A tab left open while a different reader signed in on this browser: the server refuses its sync requests.
+const OTHER_READER = 'Someone else has signed in on this browser, so sync is off in this tab. Nothing here was added to their copy, and theirs was not changed.';
 function overNote(n) { return `Sync carries your 100 most recent saved stories. ${n} older ${n === 1 ? 'one stays' : 'ones stay'} on this device only.`; }
 
 // ---- the record of what editors changed -------------------------------------------
@@ -545,8 +547,8 @@ async function main() {
     // Sync was on in this browser for a different sign-in: it is off for this one until they choose it.
     if (syncAs(state.config.syncAs)) toast('Sync is off on this device: it was switched on under a different sign-in. You can switch it on in Preferences.');
     watchForChanges();
-    onSynced(async ({ prefsChanged, stopped, over }) => {
-      if (stopped) return toast('Sync was switched off from another device. This device keeps its own settings.');
+    onSynced(async ({ prefsChanged, stopped, over, other }) => {
+      if (stopped) return toast(other ? OTHER_READER : 'Sync was switched off from another device. This device keeps its own settings.');
       if (over && !state.toldOver) { state.toldOver = true; toast(overNote(over)); } // once a visit to the app, not at every sync
       if (!prefsChanged) return;
       // Before the first edition is on the page: if it is already being built, it is from the settings as they were.

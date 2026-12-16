@@ -132,6 +132,8 @@ npm run admin -- revoke-invite <inviteId>
 
 The code is shown once, when it is made; only a hash of it is stored. The list shows when each
 person last opened their edition and on how many days. It never records which stories they read.
+If `data/invites.json` is ever found damaged, the list says so: check it, then run
+`npm run admin -- invites-confirm`. Until then nobody's synced copy is deleted for not being on it.
 
 ## How an edition is made
 
@@ -213,8 +215,8 @@ evaluated, and which tools are worth connecting next are in [docs/MEDIA.md](docs
   expect to tune prompts and voices on first real use.
 - **No cost has been measured.** The cost report works; its prices are provisional list prices and
   it has no live usage yet.
-- **No accounts.** Preferences, saved stories and progress live in the browser on each device and
-  do not sync.
+- **No accounts.** Preferences and saved stories live in the browser on each device unless a
+  signed-in reader switches sync on; what was read, heard or watched never leaves the device.
 - **Trust checks are heuristics** (source independence, keyword and pattern rules), tuned against
   fixtures and a few days of live feeds.
 - **Video export records in real time** in the browser, so a four-minute broadcast takes four

@@ -19,7 +19,7 @@ import { meter, report as costReport } from './meter.js';
 import { BRAND } from './brand.js';
 import { imageFor, dropImagesOf } from './images.js';
 import { dataState, dropDataGroup, DATA_SOURCES } from './datadesk.js';
-import { createInvite, revokeInvite, listInvites, noteOpened, inviteName } from './invites.js';
+import { createInvite, revokeInvite, listInvites, noteOpened, inviteName, invitesUnconfirmed, confirmInvites } from './invites.js';
 import { moreFor, moreCount, depthFor, MORE_PAGE, storyFor, heldToday } from './explore.js';
 import { LIBRARY } from './policy.js';
 import { SYNC, readerKey, syncRead, syncMerge, syncStop, syncForget, forgetInactive } from './sync.js';
@@ -397,8 +397,16 @@ async function handleSync(req, res) {
   if (!session) return json(req, res, 401, { error: 'sign in required' });
   if (!authRequired()) return json(req, res, 404, { error: 'not available without sign-in' });
   const key = readerKey(session);
-  if (req.method === 'GET' || req.method === 'HEAD') return json(req, res, 200, syncRead(key));
+  // The page says whose copy it means (the tag it was given in /api/config). A tab left open
+  // while someone else signed in on this browser now carries their cookie: what it sends was
+  // meant for the first reader's copy, and must not be read from, merged into or deleted from
+  // the second's. Reading may omit the tag; changing anything may not.
+  const meant = req.headers['x-aina-reader'];
+  const mine = readerTag(session.invite);
+  const other = () => json(req, res, 409, { error: 'This request was made for a different reader.', other: true });
+  if (req.method === 'GET' || req.method === 'HEAD') return meant !== undefined && meant !== mine ? other() : json(req, res, 200, syncRead(key));
   if (!sameOrigin(req)) return json(req, res, 403, { error: 'cross-site request refused' });
+  if (meant !== mine) return other();
   if (req.method === 'DELETE') {
     try { syncStop(key); return json(req, res, 200, { on: false }); }
     catch (e) { if (e.code === 'STORAGE') return json(req, res, 500, { error: e.message }); throw e; }
@@ -431,12 +439,19 @@ async function handleAdmin(req, url, res) {
     return story ? json(req, res, 200, story) : json(req, res, 404, { error: 'no such story' });
   }
   if (req.method === 'GET' && p === '/api/admin/publishers') return json(req, res, 200, { publishers: publisherList() });
-  if (req.method === 'GET' && p === '/api/admin/invites') return json(req, res, 200, { invites: listInvites(), signInRequired: authRequired() });
+  if (req.method === 'GET' && p === '/api/admin/invites') return json(req, res, 200, { invites: listInvites(), signInRequired: authRequired(), ...(invitesUnconfirmed() ? { unconfirmed: true, note: 'This list was recovered from a damaged file and may be missing people. Once you have checked it, confirm it (npm run admin -- invites-confirm); until then nobody’s synced copy is deleted for not being on it.' } : {}) });
   if (req.method !== 'POST') return json(req, res, 405, { error: 'method not allowed' });
   let body = {};
   try { body = JSON.parse(await readBody(req, 16384) || '{}'); } catch { return json(req, res, 400, { error: 'bad request' }); }
   if (!body || typeof body !== 'object' || Array.isArray(body)) return json(req, res, 400, { error: 'bad request' }); // "null" and "[]" are valid JSON
   // Access: nothing about the stories changes, so no edition is rebuilt.
+  if (p === '/api/admin/invites-confirm') {
+    try {
+      const confirmed = confirmInvites();
+      // The list is the list again: copies that belong to nobody on it go, as they would at a restart.
+      return json(req, res, 200, { ok: true, confirmed, forgotten: forgetInactive() });
+    } catch (e) { if (e.code === 'STORAGE') return json(req, res, 500, { error: e.message }); throw e; }
+  }
   if (p === '/api/admin/invite' || p === '/api/admin/revoke-invite') {
     try {
       if (p === '/api/admin/invite') return json(req, res, 200, { ok: true, ...createInvite(body.name) });

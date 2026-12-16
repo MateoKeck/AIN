@@ -49,7 +49,7 @@ export const carried = (p) => Object.fromEntries(CARRIED.map((k) => [k, p[k]]));
 // last). since: when it was switched on here. prefsAt: when the settings last changed.
 // gone: saved stories removed here (id -> when), so another device does not bring them back.
 export const syncState = {
-  get() { return { on: false, who: null, since: 0, prefsAt: 0, gone: {}, ...get('de:sync', {}) }; },
+  get() { return { on: false, who: null, since: 0, prefsAt: 0, gone: {}, heldFrom: 0, ...get('de:sync', {}) }; },
   set(patch) { const s = { ...this.get(), ...patch }; put('de:sync', s); return s; },
 };
 
@@ -147,16 +147,19 @@ export const saved = {
   },
   /**
    * The saved list as agreed with the reader's other devices: `list` is what the server carries,
-   * `gone` what was removed (by the reader on another device, or by an editor) and when. Says
-   * how many stories changed, so their buttons repaint.
+   * `gone` what the reader removed on another device and when, `withdrawn` the stories an
+   * editor removed. Says how many stories changed, so their buttons repaint.
    *
    * A story on this device leaves it for one reason only: it was removed. One the server does
-   * not carry (no room for it, not sent, or not accepted) stays here as it is.
+   * not carry (no room for it, not sent, or not accepted) stays here as it is. The reader's own
+   * removal gives way to a later save. An editor's does not, and does not depend on this
+   * device's clock: such a story goes whenever it was saved.
    */
-  replace(list, gone = {}) {
+  replace(list, gone = {}, withdrawn = []) {
     const before = this.all();
     const all = Object.fromEntries(list.map((s) => [s.id, s]));
-    for (const [id, s] of Object.entries(before)) if (!all[id] && !(gone[id] >= s.savedAt)) all[id] = s;
+    const down = new Set(withdrawn);
+    for (const [id, s] of Object.entries(before)) if (!all[id] && !down.has(id) && !(gone[id] >= s.savedAt)) all[id] = s;
     const changed = [...new Set([...Object.keys(before), ...Object.keys(all)])].filter((id) => !before[id] !== !all[id]);
     if (!changed.length && Object.keys(all).every((id) => before[id].savedAt === all[id].savedAt)) return 0;
     put('de:saved', all);

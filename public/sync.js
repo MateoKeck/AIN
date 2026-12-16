@@ -36,35 +36,51 @@ const tell = (what) => { for (const fn of listeners) { try { fn(what); } catch {
 
 // One request carries at most this much, so a long list can never make a request the server
 // refuses: the newest stories go, as many as the server keeps and as fit in SEND_BYTES (the
-// server takes 400 KB in all). The rest are not sent and stay on this device; only their ids go
-// (`held`), so an editor's removal still reaches them.
+// server takes 400 KB in all). The rest are not sent and stay on this device; they are only
+// named (`held`: id and when saved), so an editor's removal still reaches them. If there are
+// more of those than one request names, each visit names the next HELD_MAX, starting at `from`
+// and going round, so every one of them is checked in turn.
 const SEND_BYTES = 300000;
 const HELD_MAX = 1000;
 const GONE_MAX = 600;
 const bytes = (v) => new TextEncoder().encode(JSON.stringify(v)).length + 1;
-export function outgoing(list = saved.list()) {
+export function outgoing(list = saved.list(), from = 0) {
   const send = [];
-  const held = [];
+  const rest = [];
   let room = SEND_BYTES;
   for (const s of list) { // newest first
     const size = bytes(s);
     if (send.length < SAVED_MAX && size <= room) { send.push(s); room -= size; }
-    else held.push(s.id);
+    else rest.push([s.id, s.savedAt]);
   }
-  return { send, held: held.slice(0, HELD_MAX) };
+  if (rest.length <= HELD_MAX) return { send, held: rest, next: 0 };
+  const start = ((Number.isInteger(from) ? from : 0) % rest.length + rest.length) % rest.length;
+  const held = Array.from({ length: HELD_MAX }, (_, i) => rest[(start + i) % rest.length]);
+  return { send, held, next: (start + HELD_MAX) % rest.length };
 }
 const newestGone = (gone = {}) => Object.fromEntries(Object.entries(gone).sort((a, b) => b[1] - a[1]).slice(0, GONE_MAX));
+// Every request says whose copy it means. If someone else has signed in on this browser since
+// this page was opened, the cookie is theirs now, and the server refuses (409) rather than
+// read, change or delete their copy with what was meant for another reader's.
+const asMe = (headers = {}) => ({ ...headers, 'x-aina-reader': me || '' });
+/** The server says this page belongs to a different reader than the one now signed in: sync stops here, nothing is sent again. */
+function notMine(quiet) {
+  syncState.set({ on: false, who: null, since: 0 });
+  if (!quiet) tell({ stopped: true, other: true });
+  return { stopped: true, other: true };
+}
 
 async function visit({ enable = false, quiet = false } = {}) {
   const st = syncState.get();
   if (!st.on && !enable) return null;
   if (!me || (!enable && st.who !== me)) return null; // not this reader's to send
   const mark = edits;
-  const out = outgoing();
+  const out = outgoing(saved.list(), st.heldFrom);
   const res = await fetch('/api/sync', {
-    method: 'POST', headers: { 'content-type': 'application/json' },
+    method: 'POST', headers: asMe({ 'content-type': 'application/json' }),
     body: JSON.stringify({ since: st.since, enable, prefs: carried(prefs.get()), prefsAt: st.prefsAt, saved: out.send, held: out.held, gone: newestGone(st.gone) }),
   });
+  if (res.status === 409) return notMine(quiet);
   if (!res.ok) throw new Error(String(res.status));
   const doc = await res.json();
   lastAt = Date.now();
@@ -76,8 +92,8 @@ async function visit({ enable = false, quiet = false } = {}) {
   // Something changed here while the request was out: what came back is already stale. Send again.
   if (mark !== edits) { schedule(); return {}; }
   const prefsChanged = doc.prefs ? prefs.adopt(doc.prefs, doc.prefsAt) : false;
-  const savedChanged = saved.replace(doc.saved, doc.gone) > 0;
-  syncState.set({ gone: doc.gone });
+  const savedChanged = saved.replace(doc.saved, doc.gone, Array.isArray(doc.withdrawn) ? doc.withdrawn : []) > 0;
+  syncState.set({ gone: doc.gone, heldFrom: out.next });
   // What is on this device and not in the copy: worked out here, from what is actually kept,
   // so it holds whatever the reason (no room, not sent, not accepted).
   const kept = new Set(doc.saved.map((s) => s.id));
@@ -105,6 +121,7 @@ export function startSync() {
     try {
       const out = await visit({ enable: true, quiet: true }); // the caller redraws
       if (!out) throw new Error('not started');
+      if (out.other) throw Object.assign(new Error('another reader is signed in'), { other: true });
       return out;
     } catch (e) { syncState.set({ on: false, who: null }); throw e; }
     finally { if (starting === mine) starting = null; }
@@ -117,9 +134,11 @@ export async function stopSync() {
   // A "switch it on" still on its way is let finish first. Otherwise the two could reach the
   // server in the other order, and the copy would be made again after it was deleted.
   if (starting) await starting.catch(() => {});
-  const res = await fetch('/api/sync', { method: 'DELETE' });
-  if (!res.ok) throw new Error(String(res.status));
+  const res = await fetch('/api/sync', { method: 'DELETE', headers: asMe() });
+  // Not this reader's copy to delete: this device stops, and the other reader's copy is untouched.
+  if (res.status !== 409 && !res.ok) throw new Error(String(res.status));
   syncState.set({ on: false, who: null });
+  return { other: res.status === 409 };
 }
 
 /**
@@ -127,13 +146,13 @@ export async function stopSync() {
  * saved stories and join in. Resolves true when that happened.
  */
 export async function adoptExisting() {
-  const res = await fetch('/api/sync');
+  const res = await fetch('/api/sync', { headers: asMe() });
   if (!res.ok) return false;
   const doc = await res.json();
   if (!me || !doc.on || !doc.prefs?.onboarded || !doc.prefs.topics?.length) return false;
   syncState.set({ on: true, who: me, since: Date.now() });
   prefs.adopt(doc.prefs, doc.prefsAt);
-  saved.replace(doc.saved, doc.gone);
+  saved.replace(doc.saved, doc.gone, Array.isArray(doc.withdrawn) ? doc.withdrawn : []);
   syncState.set({ gone: doc.gone });
   lastAt = Date.now();
   return true;
