@@ -28,7 +28,7 @@ export const SYNC = {
   goneDays: 30,           // how long "this was removed" is remembered, so another device does not bring it back
   maxGone: 300,
   maxBodyBytes: 400000,   // one request: about 100 saved stories with room to spare
-  maxHeld: 1000,          // stories a device has but did not send ([id, savedAt] each), checked against editors' removals only
+  maxHeld: 1000,          // stories a device has but did not send ([id, asOf] each), checked against editors' removals only
   maxWithdrawn: 5000,     // editors' removals remembered one by one, in each of the two lists; never forgotten by age (see pruneSync for what happens beyond this)
   retryMs: 5000,          // a save that failed is tried again after this long
 };
@@ -37,9 +37,10 @@ const WORD = /^[a-z][a-z-]{0,19}$/;
 // readers: one copy per reader. withdrawn: stories an editor removed (id -> when), kept apart
 // from any reader's copy so the removal holds for every device, whenever it next visits.
 // before: stories that were removed and are published again (id -> when they were removed):
-// a copy saved by then is still refused, a new save is not.
+// a copy of the text as it was by then is still refused, a save of the new text is not.
 // floor: removals up to this time are no longer listed one by one (there were more than
-// maxWithdrawn), so a story saved that long ago is not taken from a device any more.
+// maxWithdrawn), so a copy of a text that old is not taken from a device any more.
+// All three are the server's own times, and are compared with the server's stamp on a copy.
 const empty = () => ({ readers: {}, withdrawn: {}, before: {}, floor: 0 });
 let db = empty();
 const plain = (o) => !!o && typeof o === 'object' && !Array.isArray(o);
@@ -128,6 +129,12 @@ function cleanPrefs(p) {
 
 const text = (v, max) => (typeof v === 'string' ? v.slice(0, max) : '');
 /** One saved story: the fields the app shows in the Saved list, and nothing else. */
+/**
+ * Which text a saved copy is: the server's own time for it (`updatedAt` of the story as it was
+ * served), sent back with the copy. Editors' removals are compared with this, never with the
+ * device's clock. A copy without one cannot be shown to be newer than anything: it counts as oldest.
+ */
+const stampOf = (asOf, now) => (Number.isFinite(asOf) && asOf > 0 ? Math.min(Math.floor(asOf), now) : 0);
 function cleanSaved(e, now) {
   if (!e || typeof e !== 'object' || typeof e.id !== 'string' || !STORY_ID.test(e.id) || typeof e.headline !== 'string' || !e.headline.trim() || !Number.isFinite(e.savedAt)) return null;
   const out = {
@@ -138,6 +145,7 @@ function cleanSaved(e, now) {
     independentSources: Number.isInteger(e.independentSources) && e.independentSources >= 0 && e.independentSources < 1000 ? e.independentSources : 0,
     citations: Array.isArray(e.citations) ? e.citations.filter((c) => c && typeof c === 'object' && typeof c.source === 'string' && typeof c.url === 'string' && /^https?:\/\//i.test(c.url)).slice(0, 12).map((c) => ({ source: c.source.slice(0, 120), url: c.url.slice(0, 600) })) : [],
     savedAt: Math.min(Math.max(0, Math.floor(e.savedAt)), now),
+    asOf: stampOf(e.asOf, now),
   };
   return JSON.stringify(out).length <= SYNC.maxEntryChars ? out : null;
 }
@@ -199,30 +207,31 @@ export function syncMerge(key, incoming, now = Date.now()) {
   // saved so long ago that an editor's removal of it may no longer be on record, and those the
   // device only named (`held`). They are checked against editors' removals, nothing else.
   const unmerged = new Map();
-  // An editor's removal, named apart from the reader's own removals: such a story goes from the
-  // device whatever its clock says about when it was saved. Two cases: the story is down now
-  // (any copy), or it was down and is published again (a copy saved by then).
+  // An editor's removal, named apart from the reader's own removals. Two cases: the story is
+  // down now (any copy goes), or it was down and is published again (a copy of the text as it
+  // was by then goes). Which text a copy is comes from the server's own stamp on it (`asOf`),
+  // so none of this depends on the device's clock.
   const withdrawn = new Set();
-  const editorial = (id, savedAt) => Object.hasOwn(db.withdrawn, id) || db.before[id] >= savedAt;
-  // No usable time with it: taken as saved just now, so only a story that is down at this moment counts as removed.
-  const mention = (id, at) => { if (typeof id === 'string' && STORY_ID.test(id)) unmerged.set(id, Number.isFinite(at) && at > 0 ? Math.min(Math.floor(at), now) : now); };
+  const editorial = (id, asOf) => Object.hasOwn(db.withdrawn, id) || db.before[id] >= asOf;
+  // unmerged: id -> [asOf, savedAt or null]
+  const mention = (id, asOf, savedAt) => { if (typeof id === 'string' && STORY_ID.test(id)) unmerged.set(id, [stampOf(asOf, now), Number.isFinite(savedAt) ? savedAt : null]); };
   for (const raw of list.slice(0, SYNC.maxSaved * 2)) {
     const e = cleanSaved(raw, now);
-    if (!e) { if (plain(raw)) mention(raw.id, raw.savedAt); continue; } // not storable (too big, no headline), but still checked against editors' removals
-    if (editorial(e.id, e.savedAt)) { withdrawn.add(e.id); continue; }
-    if (e.savedAt <= db.floor && !Object.hasOwn(saved, e.id)) { unmerged.set(e.id, e.savedAt); continue; }
+    if (!e) { if (plain(raw)) mention(raw.id, raw.asOf, raw.savedAt); continue; } // not storable (too big, no headline), but still checked against editors' removals
+    if (editorial(e.id, e.asOf)) { withdrawn.add(e.id); continue; }
+    if (db.floor > 0 && e.asOf <= db.floor && !Object.hasOwn(saved, e.id)) { unmerged.set(e.id, [e.asOf, e.savedAt]); continue; }
     if (!(saved[e.id]?.savedAt >= e.savedAt)) saved[e.id] = e;
   }
-  for (const raw of list.slice(SYNC.maxSaved * 2)) if (plain(raw)) mention(raw.id, raw.savedAt);
-  // `held`: [id, savedAt] for each story the device keeps but did not send.
-  for (const h of Array.isArray(body.held) ? body.held.slice(0, SYNC.maxHeld) : []) if (Array.isArray(h)) mention(h[0], h[1]);
-  for (const [id, at] of unmerged) if (editorial(id, at)) { withdrawn.add(id); unmerged.delete(id); }
+  for (const raw of list.slice(SYNC.maxSaved * 2)) if (plain(raw)) mention(raw.id, raw.asOf, raw.savedAt);
+  // `held`: [id, asOf] for each story the device keeps but did not send.
+  for (const h of Array.isArray(body.held) ? body.held.slice(0, SYNC.maxHeld) : []) if (Array.isArray(h)) mention(h[0], h[1], null);
+  for (const [id, [asOf]] of unmerged) if (editorial(id, asOf)) { withdrawn.add(id); unmerged.delete(id); }
   for (const id of withdrawn) gone[id] = now;
   // Removed after it was saved: it stays removed. Saved again after it was removed: it stays saved.
   for (const id of Object.keys(saved)) if (gone[id] >= saved[id].savedAt) delete saved[id];
   // An editor's removal is not the reader's to undo: whenever the device saved it, and whether
   // or not this copy ever held it, the story is dropped and the device is told it is gone.
-  for (const [id, e] of Object.entries(saved)) if (editorial(id, e.savedAt)) { delete saved[id]; gone[id] = now; withdrawn.add(id); }
+  for (const [id, e] of Object.entries(saved)) if (editorial(id, e.asOf || 0)) { delete saved[id]; gone[id] = now; withdrawn.add(id); }
   const newest = Object.values(saved).sort((a, b) => b.savedAt - a.savedAt);
   doc.saved = Object.fromEntries(newest.slice(0, SYNC.maxSaved).map((e) => [e.id, e]));
   // More than fit: the older ones are not kept here, and the device is told which. That covers
@@ -230,7 +239,7 @@ export function syncMerge(key, incoming, now = Date.now()) {
   // device keeps its own copy of anything that was not removed, whether or not it is named here.)
   const over = [...new Set([
     ...newest.slice(SYNC.maxSaved).map((e) => e.id),
-    ...[...unmerged].filter(([id, at]) => !Object.hasOwn(doc.saved, id) && !(gone[id] >= at)).map(([id]) => id),
+    ...[...unmerged].filter(([id, [, savedAt]]) => !Object.hasOwn(doc.saved, id) && !(savedAt !== null && gone[id] >= savedAt)).map(([id]) => id),
   ])];
   doc.gone = Object.fromEntries(Object.entries(gone).filter(([, at]) => at >= cutoff).sort((a, b) => b[1] - a[1]).slice(0, SYNC.maxGone));
   doc.at = now;

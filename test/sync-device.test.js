@@ -34,7 +34,7 @@ const { syncAs, startSync, stopSync, syncNow, syncOn, onSynced, outgoing } = awa
 syncAs('reader-tag-0000001');
 
 const t0 = Date.now() - 10 * 86400000;
-const story = (id, savedAt, over = {}) => ({ id, headline: 'Headline of ' + id, summary: 'Summary of ' + id, topics: ['world'], status: 'confirmed', leadSource: 'BBC News', independentSources: 3, citations: [{ source: 'BBC News', url: 'https://www.bbc.co.uk/news/' + id }], savedAt, ...over });
+const story = (id, savedAt, over = {}) => ({ id, headline: 'Headline of ' + id, summary: 'Summary of ' + id, topics: ['world'], status: 'confirmed', leadSource: 'BBC News', independentSources: 3, citations: [{ source: 'BBC News', url: 'https://www.bbc.co.uk/news/' + id }], savedAt, asOf: Math.min(savedAt, Date.now()), ...over });
 const batch = (prefix, from) => Array.from({ length: SAVED_MAX }, (_, i) => story(prefix + String(i).padStart(3, '0'), from + i * 1000));
 const fill = (d, list) => d.setItem('de:saved', JSON.stringify(Object.fromEntries(list.map((s) => [s.id, s]))));
 const ids = () => saved.list().map((s) => s.id).sort();
@@ -193,4 +193,17 @@ test('a tab left open after someone else signed in stops syncing, and their copy
   assert.equal(JSON.stringify(syncRead('owner')), before, 'their copy is not deleted either');
   assert.deepEqual(ids(), ['ch101', 'ch102'], 'what was on this device stays on it');
   signedIn = 'reader-tag-0000001';
+});
+
+test('a save carries the server’s own time for the text, and that is what a device names for stories it does not send', () => {
+  const J = device();
+  use(J);
+  const served = { ...story('cj001', 0), updatedAt: t0 + 12345 }; // as a story arrives from the server
+  delete served.asOf; delete served.savedAt;
+  assert.equal(saved.toggle(served), true);
+  const kept = saved.list()[0];
+  assert.equal(kept.asOf, t0 + 12345, 'the server’s stamp, not this device’s clock');
+  assert.ok(Math.abs(kept.savedAt - Date.now()) < 5000);
+  fill(J, [...Array.from({ length: SAVED_MAX }, (_, i) => story('cj' + String(i + 100), Date.now() - i * 1000)), { ...kept, savedAt: 1 }]);
+  assert.deepEqual(outgoing().held, [['cj001', t0 + 12345]]);
 });
