@@ -195,6 +195,11 @@ export function countImpressions(ids) {
 }
 
 // ---- editorial control ------------------------------------------------------------
+// Told whenever stories are taken down (by an editor, or with their publisher), so copies held
+// elsewhere, such as readers' synced saved lists, go too.
+const withdrawnListeners = [];
+export function onWithdrawn(fn) { withdrawnListeners.push(fn); }
+function withdrawn(ids) { if (ids.length) for (const fn of withdrawnListeners) { try { fn(ids); } catch (e) { console.warn('[library] withdrawal listener failed:', e.message); } } }
 function drop(id) {
   const r = db.stories[id];
   if (!r) return 0;
@@ -277,6 +282,7 @@ export function removeStory(id, { urls = [], exists = false, now = Date.now(), u
     db.removed[id] = { at: now, urls: [...new Set(urls)].slice(0, MAX_REMOVED_URLS), ...(until ? { until } : {}), ...(title ? { title } : {}) };
     unrecord(id);
     record({ kind: 'removed', at: now, note: 'An editor removed a story.' });
+    withdrawn([id]);
   }
   flushLibrary();
   return had;
@@ -321,11 +327,14 @@ export function restoreStory(id) {
  */
 export function removePublisher(group, { block = true } = {}) {
   let removed = 0, rewritten = 0;
+  const ids = [];
   for (const r of Object.values(db.stories)) {
     if (!r.groups?.includes(group)) continue;
+    ids.push(r.id); // a saved copy of a shared story may still carry this publisher's words and link
     if (r.groups.length === 1) { drop(r.id); unrecord(r.id); removed++; }
     else { r.groups = r.groups.filter((g) => g !== group); r.material = null; r.narration = null; r.audio.forEach(deleteAudio); r.audio = []; unrecord(r.id, { blank: true }); rewritten++; }
   }
+  withdrawn(ids);
   if (block && !db.blocked.includes(group)) db.blocked.push(group);
   // An editor's decision goes on the record; routine licence upkeep (block: false) does not.
   if (block) record({ kind: 'publisher', note: 'An editor removed a publisher and the stories that relied on it alone.', count: removed });

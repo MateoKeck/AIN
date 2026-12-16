@@ -75,6 +75,14 @@ The edition is a finite briefing, and it stays one. Going further is always the 
   the names in it (an organization, a person, a place) to follow. Nothing is followed unless the
   reader chooses it; reading a story never changes tomorrow's edition.
 
+### The same on every device
+
+In Settings, "Keep my settings and saved stories the same on all my devices" is off until a
+reader switches it on. It needs sign-in (`ACCESS_CODE` or an invite), because the copy is kept
+under whoever signed in. Only settings and saved stories are kept. What someone read, heard or
+watched never leaves their device. Switching it off deletes the copy and stops it on their other
+devices; revoking an invite deletes that person's copy.
+
 ### Editor console
 
 With `ADMIN_TOKEN` set, open `/editor` in the app (there is a link at the foot of the Read page
@@ -174,6 +182,7 @@ evaluated, and which tools are worth connecting next are in [docs/MEDIA.md](docs
 | `src/library.js`, `edition.js` | The shared content library and the story writer |
 | `src/editions.js` | The personal editor |
 | `src/explore.js` | Beyond the edition: Continue reading, Read more about this, More like this |
+| `src/sync.js`, `public/sync.js` | Opt-in sync of one reader's settings and saved stories across their devices |
 | `src/script.js`, `tts.js` | The rundown and the voice |
 | `src/feed.js` | Scroll |
 | `src/datadesk.js`, `media.js`, `images.js` | Data stories, the visual chosen for each story, the licensed image proxy |

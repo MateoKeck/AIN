@@ -175,6 +175,21 @@ and in the car without a native app.
 | Withdrawing everyone | Change `ACCESS_CODE` or `SESSION_SECRET` and restart: every session ends. Invite codes stay valid, so invited readers sign in again with the same code. |
 | Who opened it | `npm run admin -- invites` lists each invite with the last time its reader opened an edition and the days they did. Which stories anyone read is never recorded. |
 
+## Sync across devices
+
+Off by default, and only offered when sign-in is on (`config.sync`): there are no accounts, so the
+copy belongs to whoever signed in, an invite id or the owner's code. `src/sync.js` keeps it in
+`data/sync.json`; `public/sync.js` is one device's part.
+
+| Need | How it works |
+| --- | --- |
+| What is kept | The settings that shape the edition and the saved list, field by field against an allowlist with size limits. Never what was read, heard or watched, and not the colour theme, which stays per device. |
+| Two devices at once | A visit is one `POST /api/sync`: the device sends what it has and gets back the merged result. Settings are taken whole from whichever device changed them most recently. A saved story is kept if either device has it, unless it was removed after it was saved; removals are remembered for 30 days so another device cannot bring a story back. |
+| A new device | A device that has never been set up, signed in by a reader who syncs, takes their settings and saved stories instead of asking the first-visit questions. |
+| Stopping | `DELETE /api/sync` deletes the copy at once and leaves only a marker, so the reader's other devices stop at their next visit and keep what they have. Revoking an invite deletes that reader's copy outright. |
+| Takedowns | When an editor removes a story or a publisher, the library tells the sync store (`onWithdrawn`): the story leaves every reader's saved list on the server and each device drops its own copy at its next visit. |
+| Abuse | Changes need a session and must come from one of the app's own pages. One request is capped at 400 KB, a reader at 100 saved stories, the store at 600 readers. |
+
 ## Measuring cost
 
 `src/meter.js` records model tokens by purpose, audio characters and minutes, bytes stored and

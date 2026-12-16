@@ -22,6 +22,7 @@ import { dataState, dropDataGroup, DATA_SOURCES } from './datadesk.js';
 import { createInvite, revokeInvite, listInvites, noteOpened, inviteName } from './invites.js';
 import { moreFor, moreCount, depthFor, MORE_PAGE, storyFor, heldToday } from './explore.js';
 import { LIBRARY } from './policy.js';
+import { SYNC, readerKey, syncRead, syncMerge, syncStop, syncForget } from './sync.js';
 import { STORY_ID } from './editions.js';
 import { podcastFeed, podcastEpisode, podcastChapters, podcastAvailable, podcastEnabled, feedQuery } from './podcast.js';
 
@@ -202,7 +203,8 @@ async function handleApi(req, url, res, session) {
   if (p === '/api/config') {
     // Everything the app shell needs to know about this deployment, in one small request.
     return json(req, res, 200, { brand: BRAND, topics: ACTIVE_TOPICS, voice: { mode: ttsUsage().mode, label: ttsUsage().label }, writer: llmEnabled() ? 'ai' : 'extractive', signOut: authRequired(), reader: session.invite ? inviteName(session.invite) : null,
-      editor: adminEnabled() && !session.invite }); // the owner's own sign-in is shown the way to the editor console
+      editor: adminEnabled() && !session.invite, // the owner's own sign-in is shown the way to the editor console
+      sync: authRequired() }); // settings can follow a reader across devices only when the server knows who signed in
   }
   const image = /^\/api\/image\/([a-f0-9]{24})$/.exec(p);
   if (image) {
@@ -345,6 +347,29 @@ async function adminSession(req, res) {
 // Editorial and cost controls. Off unless ADMIN_TOKEN is set; never reachable with the reader access code alone.
 // Two ways in: the X-Admin-Token header (the admin script), or the editor console's own session
 // cookie, which is only honoured for requests made by our own pages.
+/**
+ * A reader's own copy of their settings and saved stories (src/sync.js). GET reads it; POST is
+ * one device's visit (send, merge, receive); DELETE stops sync and deletes the copy. Changes
+ * must come from one of the app's own pages.
+ */
+async function handleSync(req, res) {
+  const session = sessionOf(req.headers.cookie);
+  if (!session) return json(req, res, 401, { error: 'sign in required' });
+  if (!authRequired()) return json(req, res, 404, { error: 'not available without sign-in' });
+  const key = readerKey(session);
+  if (req.method === 'GET' || req.method === 'HEAD') return json(req, res, 200, syncRead(key));
+  if (!sameOrigin(req)) return json(req, res, 403, { error: 'cross-site request refused' });
+  if (req.method === 'DELETE') { syncStop(key); return json(req, res, 200, { on: false }); }
+  if (req.method !== 'POST') return send(req, res, 405, { allow: 'GET, POST, DELETE' }, 'Method not allowed');
+  let body;
+  try { body = JSON.parse(await readBody(req, SYNC.maxBodyBytes)); } catch { return json(req, res, 400, { error: 'bad request' }); }
+  try { return json(req, res, 200, syncMerge(key, body)); }
+  catch (e) {
+    if (e.code === 'FULL') return json(req, res, 507, { error: 'This server cannot keep a copy for another reader.' });
+    throw e;
+  }
+}
+
 async function handleAdmin(req, url, res) {
   if (!adminEnabled()) return json(req, res, 404, { error: 'not found' });
   if (url.pathname === '/api/admin/session') return adminSession(req, res);
@@ -369,7 +394,9 @@ async function handleAdmin(req, url, res) {
   if (p === '/api/admin/invite' || p === '/api/admin/revoke-invite') {
     try {
       if (p === '/api/admin/invite') return json(req, res, 200, { ok: true, ...createInvite(body.name) });
-      return revokeInvite(String(body.id || '')) ? json(req, res, 200, { ok: true }) : json(req, res, 404, { error: 'no such active invite' });
+      if (!revokeInvite(String(body.id || ''))) return json(req, res, 404, { error: 'no such active invite' });
+      syncForget(String(body.id)); // nothing of theirs is kept once their access ends
+      return json(req, res, 200, { ok: true });
     } catch (e) {
       if (e.code === 'INVALID' || e.code === 'FULL') return json(req, res, 400, { error: e.message });
       if (e.code === 'STORAGE') return json(req, res, 500, { error: e.message });
@@ -438,6 +465,7 @@ export const server = http.createServer(async (req, res) => {
     const p = url.pathname;
     if (req.method === 'POST' && p === '/api/login') return await login(req, res);
     if (p.startsWith('/api/admin/')) return await handleAdmin(req, url, res);
+    if (p === '/api/sync') return await handleSync(req, res);
     if (req.method !== 'GET' && req.method !== 'HEAD') return send(req, res, 405, { allow: 'GET, HEAD' }, 'Method not allowed');
     const podcast = PODCAST_PATH.exec(p);
     if (podcast) return await handlePodcast(req, url, res, podcast);

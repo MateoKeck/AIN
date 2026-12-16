@@ -14,12 +14,40 @@ export const prefs = {
     if (!p.topics) { const old = get('daily-edition:topics', null); if (Array.isArray(old)) p.topics = old; } // carry over the earlier setting
     return p;
   },
-  set(patch) { const p = { ...this.get(), ...patch }; put('de:prefs', p); emit('de:prefs', p); return p; },
+  set(patch) {
+    const before = this.get();
+    const p = { ...before, ...patch };
+    put('de:prefs', p);
+    // When they last changed, so that across devices the most recent change wins (see sync.js).
+    if (JSON.stringify(carried(before)) !== JSON.stringify(carried(p))) syncState.set({ prefsAt: Date.now() });
+    emit('de:prefs', p);
+    return p;
+  },
+  /** Settings arriving from the reader's other device: taken as they are, with the time they were changed there. */
+  adopt(theirs, at) {
+    const before = this.get();
+    const p = { ...before, ...theirs };
+    const changed = JSON.stringify(carried(before)) !== JSON.stringify(carried(p));
+    if (changed) put('de:prefs', p);
+    syncState.set({ prefsAt: at });
+    return changed;
+  },
   /** The part of the profile the server uses to build the edition, rundown and feed. */
   query(p = this.get(), extra = {}) {
     const q = new URLSearchParams({ topics: (p.topics || []).join(','), interests: (p.interests || []).join(','), general: p.general, ...extra });
     return q.toString();
   },
+};
+
+// ---- Sync across devices (opt-in; see sync.js) ------------------------------
+// The settings that follow a reader to their other devices. The colour theme stays per device.
+export const CARRIED = ['topics', 'interests', 'described', 'general', 'count', 'visual', 'autoplay', 'length', 'skipSeen', 'speed', 'onboarded'];
+export const carried = (p) => Object.fromEntries(CARRIED.map((k) => [k, p[k]]));
+// on: this device takes part. since: when it was switched on here. prefsAt: when the settings last
+// changed. gone: saved stories removed here (id -> when), so another device does not bring them back.
+export const syncState = {
+  get() { return { on: false, since: 0, prefsAt: 0, gone: {}, ...get('de:sync', {}) }; },
+  set(patch) { const s = { ...this.get(), ...patch }; put('de:sync', s); return s; },
 };
 
 // ---- Overlapping requests ---------------------------------------------------
@@ -96,11 +124,26 @@ export const saved = {
   list() { return Object.values(this.all()).sort((a, b) => b.savedAt - a.savedAt); },
   toggle(story) {
     const all = this.all();
-    if (all[story.id]) delete all[story.id];
+    if (all[story.id]) {
+      delete all[story.id];
+      const gone = { ...syncState.get().gone, [story.id]: Date.now() };
+      const cutoff = Date.now() - 30 * 24 * 3600 * 1000;
+      syncState.set({ gone: Object.fromEntries(Object.entries(gone).filter(([, at]) => at >= cutoff)) });
+    }
     else all[story.id] = { id: story.id, headline: story.headline, summary: story.summary, topics: story.topics, status: story.status, leadSource: story.leadSource, independentSources: story.independentSources, citations: story.citations.map((c) => ({ source: c.source, url: c.url })), savedAt: Date.now() };
     put('de:saved', all);
     emit('de:saved', { id: story.id, saved: !!all[story.id] });
     return !!all[story.id];
+  },
+  /** The saved list as agreed with the reader's other devices. Says which stories changed, so their buttons repaint. */
+  replace(list) {
+    const before = this.all();
+    const all = Object.fromEntries(list.map((s) => [s.id, s]));
+    const changed = [...new Set([...Object.keys(before), ...Object.keys(all)])].filter((id) => !before[id] !== !all[id]);
+    if (!changed.length && Object.keys(all).every((id) => before[id].savedAt === all[id].savedAt)) return 0;
+    put('de:saved', all);
+    for (const id of changed) emit('de:saved', { id, saved: !!all[id], synced: true });
+    return changed.length;
   },
 };
 

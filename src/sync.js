@@ -1,0 +1,186 @@
+// Opt-in: one reader's settings and saved stories kept in step across their own devices.
+//
+// Off until the reader switches it on. What is kept is exactly what they asked to carry over:
+// their settings and the stories they saved. What they read, heard or watched is never sent
+// here; that stays on each device. Stopping deletes the copy, and every other device of theirs
+// is told to stop at its next visit.
+//
+// There is no account: the copy belongs to whoever signed in, which is one invited person
+// (their invite id) or the owner's own code. With no sign-in configured there is nobody to
+// keep a copy for, so sync is not offered.
+//
+// A device sends what it has and gets back the merged result, so a visit is one request and
+// two devices changing things at once cannot lose either change:
+//   settings   the more recently changed set wins, whole
+//   saved      kept if either device has it, unless it was removed after it was saved
+import { readFileSync, writeFileSync, renameSync, mkdirSync } from 'node:fs';
+import path from 'node:path';
+import { DATA_DIR } from './paths.js';
+import { STORY_ID } from './editions.js';
+import { onWithdrawn } from './library.js';
+
+const FILE = path.join(DATA_DIR, 'sync.json');
+export const SYNC = {
+  maxReaders: 600,
+  maxSaved: 100,          // saved stories kept per reader, newest first
+  maxEntryChars: 6000,    // one saved story, as stored
+  goneDays: 30,           // how long "this was removed" is remembered, so another device does not bring it back
+  maxGone: 300,
+  maxBodyBytes: 400000,   // one request: about 100 saved stories with room to spare
+};
+const READER = /^(owner|[a-f0-9]{10})$/;
+const WORD = /^[a-z][a-z-]{0,19}$/;
+
+let db = { readers: {} };
+try { const saved = JSON.parse(readFileSync(FILE, 'utf8')); if (saved && typeof saved.readers === 'object' && saved.readers) db = { readers: saved.readers }; } catch { /* first run */ }
+let timer = null;
+function touch() { if (!timer) { timer = setTimeout(flushSync, 2000); timer.unref?.(); } }
+export function flushSync() {
+  clearTimeout(timer);
+  timer = null;
+  try {
+    mkdirSync(DATA_DIR, { recursive: true });
+    writeFileSync(FILE + '.tmp', JSON.stringify(db), { mode: 0o600 });
+    renameSync(FILE + '.tmp', FILE);
+    return true;
+  } catch (e) { console.warn('[sync] could not save:', e.message); return false; }
+}
+process.once('exit', () => { if (timer) flushSync(); });
+
+// ---- what a device may send ------------------------------------------------------------------
+/** Settings, field by field. Anything unknown or out of range is dropped, not stored. The colour theme stays per device. */
+function cleanPrefs(p) {
+  if (!p || typeof p !== 'object' || Array.isArray(p)) return null;
+  const out = {};
+  if (Array.isArray(p.topics)) out.topics = [...new Set(p.topics.filter((t) => typeof t === 'string' && WORD.test(t)))].slice(0, 24);
+  if (Array.isArray(p.interests)) out.interests = [...new Set(p.interests.filter((t) => typeof t === 'string').map((t) => t.trim().slice(0, 40)).filter((t) => t.length >= 3))].slice(0, 12);
+  if (typeof p.described === 'string') out.described = p.described.slice(0, 600);
+  for (const k of ['general', 'visual', 'length']) if (typeof p[k] === 'string' && WORD.test(p[k])) out[k] = p[k];
+  if (Number.isInteger(p.count) && p.count >= 5 && p.count <= 20) out.count = p.count;
+  for (const k of ['autoplay', 'skipSeen', 'onboarded']) if (typeof p[k] === 'boolean') out[k] = p[k];
+  if (typeof p.speed === 'number' && p.speed >= 0.5 && p.speed <= 3) out.speed = p.speed;
+  return out.topics?.length ? out : null; // settings without a single topic are not settings
+}
+
+const text = (v, max) => (typeof v === 'string' ? v.slice(0, max) : '');
+/** One saved story: the fields the app shows in the Saved list, and nothing else. */
+function cleanSaved(e, now) {
+  if (!e || typeof e !== 'object' || typeof e.id !== 'string' || !STORY_ID.test(e.id) || typeof e.headline !== 'string' || !e.headline.trim() || !Number.isFinite(e.savedAt)) return null;
+  const out = {
+    id: e.id, headline: text(e.headline, 300), summary: text(e.summary, 1500),
+    topics: Array.isArray(e.topics) ? e.topics.filter((t) => typeof t === 'string' && WORD.test(t)).slice(0, 6) : [],
+    status: typeof e.status === 'string' && WORD.test(e.status) ? e.status : 'developing',
+    leadSource: text(e.leadSource, 120) || null,
+    independentSources: Number.isInteger(e.independentSources) && e.independentSources >= 0 && e.independentSources < 1000 ? e.independentSources : 0,
+    citations: Array.isArray(e.citations) ? e.citations.filter((c) => c && typeof c === 'object' && typeof c.source === 'string' && typeof c.url === 'string' && /^https?:\/\//i.test(c.url)).slice(0, 12).map((c) => ({ source: c.source.slice(0, 120), url: c.url.slice(0, 600) })) : [],
+    savedAt: Math.min(Math.max(0, Math.floor(e.savedAt)), now),
+  };
+  return JSON.stringify(out).length <= SYNC.maxEntryChars ? out : null;
+}
+
+function cleanGone(g, now) {
+  const out = {};
+  if (!g || typeof g !== 'object' || Array.isArray(g)) return out;
+  for (const [id, at] of Object.entries(g).slice(0, SYNC.maxGone * 2)) if (STORY_ID.test(id) && Number.isFinite(at) && at > 0) out[id] = Math.min(Math.floor(at), now);
+  return out;
+}
+
+// ---- the copy --------------------------------------------------------------------------------
+const blank = () => ({ at: 0, prefs: null, prefsAt: 0, saved: {}, gone: {} });
+const has = (key) => Object.hasOwn(db.readers, key);
+const view = (doc) => ({ prefs: doc.prefs, prefsAt: doc.prefsAt, saved: Object.values(doc.saved).sort((a, b) => b.savedAt - a.savedAt), gone: doc.gone, at: doc.at });
+
+/** Whose copy this is: an invite id, or the owner's code. */
+export const readerKey = (session) => (session?.invite ? session.invite : 'owner');
+
+/** What is kept for this reader, or `{ on: false }`. Reading never creates a copy. */
+export function syncRead(key) {
+  const doc = has(key) ? db.readers[key] : null;
+  return doc && !doc.stoppedAt ? { on: true, ...view(doc) } : { on: false };
+}
+
+/**
+ * One visit from one device: merge what it has with what is kept, keep the result, return it.
+ * `since` is when that device switched sync on; `enable` says the reader has just done so.
+ * A device that was switched on before the reader stopped sync elsewhere is told to stop.
+ */
+export function syncMerge(key, incoming, now = Date.now()) {
+  if (!READER.test(key)) throw Object.assign(new Error('no such reader'), { code: 'INVALID' });
+  const body = incoming && typeof incoming === 'object' && !Array.isArray(incoming) ? incoming : {};
+  pruneSync(now);
+  let doc = has(key) ? db.readers[key] : null;
+  if (doc?.stoppedAt) {
+    const since = Number.isFinite(body.since) ? body.since : 0;
+    if (body.enable !== true && since <= doc.stoppedAt) return { on: false, stopped: true };
+    doc = null; // switched on again: a fresh copy
+  }
+  if (!doc) {
+    if (Object.keys(db.readers).filter((k) => !db.readers[k].stoppedAt).length >= SYNC.maxReaders) throw Object.assign(new Error('no room for another reader'), { code: 'FULL' });
+    doc = blank();
+  }
+  const prefs = cleanPrefs(body.prefs);
+  const prefsAt = Number.isFinite(body.prefsAt) ? Math.min(Math.max(0, Math.floor(body.prefsAt)), now) : 0;
+  if (prefs && (!doc.prefs || prefsAt > doc.prefsAt)) { doc.prefs = prefs; doc.prefsAt = prefsAt; }
+
+  const cutoff = now - SYNC.goneDays * 86400000;
+  const gone = { ...doc.gone };
+  for (const [id, at] of Object.entries(cleanGone(body.gone, now))) if (!(gone[id] >= at)) gone[id] = at;
+  const saved = { ...doc.saved };
+  for (const raw of Array.isArray(body.saved) ? body.saved.slice(0, SYNC.maxSaved * 2) : []) {
+    const e = cleanSaved(raw, now);
+    if (e && !(saved[e.id]?.savedAt >= e.savedAt)) saved[e.id] = e;
+  }
+  // Removed after it was saved: it stays removed. Saved again after it was removed: it stays saved.
+  for (const id of Object.keys(saved)) if (gone[id] >= saved[id].savedAt) delete saved[id];
+  doc.saved = Object.fromEntries(Object.values(saved).sort((a, b) => b.savedAt - a.savedAt).slice(0, SYNC.maxSaved).map((e) => [e.id, e]));
+  doc.gone = Object.fromEntries(Object.entries(gone).filter(([, at]) => at >= cutoff).sort((a, b) => b[1] - a[1]).slice(0, SYNC.maxGone));
+  doc.at = now;
+  db.readers[key] = doc;
+  touch();
+  return { on: true, ...view(doc) };
+}
+
+/** The reader stopped: the copy is deleted now, and only the fact that it was stopped is kept, so their other devices stop too. */
+export function syncStop(key, now = Date.now()) {
+  if (!has(key)) return false;
+  db.readers[key] = { stoppedAt: now };
+  flushSync();
+  return true;
+}
+
+/** An invite was revoked: nothing of that person's is kept. */
+export function syncForget(key) {
+  if (!has(key)) return false;
+  delete db.readers[key];
+  flushSync();
+  return true;
+}
+
+/**
+ * Stories an editor took down (or whose publisher was removed) leave every reader's saved list
+ * here, and each of their devices drops its own copy at its next visit.
+ */
+export function withdrawSaved(ids, now = Date.now()) {
+  let n = 0;
+  for (const doc of Object.values(db.readers)) {
+    if (doc.stoppedAt) continue;
+    for (const id of ids) if (Object.hasOwn(doc.saved, id)) { delete doc.saved[id]; doc.gone[id] = now; doc.at = now; n++; }
+  }
+  if (n) flushSync();
+  return n;
+}
+onWithdrawn(withdrawSaved);
+
+/** Upkeep: a "stopped" marker has done its job once every device has had time to see it. */
+export function pruneSync(now = Date.now()) {
+  for (const [key, doc] of Object.entries(db.readers)) if (doc.stoppedAt && now - doc.stoppedAt > SYNC.goneDays * 86400000) { delete db.readers[key]; touch(); }
+}
+
+export function syncStats() {
+  const docs = Object.values(db.readers).filter((d) => !d.stoppedAt);
+  return { readers: docs.length, savedStories: docs.reduce((n, d) => n + Object.keys(d.saved).length, 0) };
+}
+
+/** Test helpers. */
+export function resetSync() { db = { readers: {} }; clearTimeout(timer); timer = null; }
+export function reloadSyncFromDisk() { db = { readers: JSON.parse(readFileSync(FILE, 'utf8')).readers }; }

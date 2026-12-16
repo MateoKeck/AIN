@@ -9,6 +9,7 @@ import { createListen } from './listen.js';
 import { createWatch } from './watch.js';
 import { createScroll } from './scroll.js';
 import { runWelcome, bindDescribe } from './welcome.js';
+import { syncNow, startSync, stopSync, syncOn, adoptExisting, onSynced, watchForChanges } from './sync.js';
 
 const TABS = ['read', 'listen', 'watch', 'scroll'];
 const FALLBACK_BRAND = { name: 'AINA', edition: 'AINA Daily', tagline: 'Your news. Your way.', promise: 'Stay informed, not addicted.', pitch: 'One personalized daily edition. Four ways to stay informed.', formats: [['Read', 'when you have time.'], ['Listen', 'when you’re on the move.'], ['Watch', 'when you want a broadcast.'], ['Scroll', 'when you have a few minutes.']] };
@@ -257,10 +258,14 @@ function openPrefs() {
   $('length').value = p.length;
   $('skipSeen').checked = p.skipSeen !== false;
   $('theme').value = p.theme || 'auto';
+  $('syncSection').hidden = !state.config.sync;
+  $('syncOn').checked = syncOn();
+  $('syncNote').textContent = 'A copy is kept on this server under your sign-in. What you read, hear or watch stays on this device. Whichever device changed its settings most recently sets them for all. Switching this off deletes the copy and stops it on your other devices.'
+    + (state.config.reader ? '' : ' Anyone who signs in with the same access code shares it.');
   const dlg = $('prefsDialog');
   return new Promise((resolve) => {
     dlg.returnValue = ''; // otherwise Escape after an earlier save would count as "save"
-    dlg.addEventListener('close', () => {
+    dlg.addEventListener('close', async () => {
       describe.unbind();
       if (dlg.returnValue !== 'save') return resolve(false);
       prefs.set({
@@ -270,6 +275,13 @@ function openPrefs() {
         length: $('length').value, skipSeen: $('skipSeen').checked, theme: $('theme').value, onboarded: true,
       });
       applyTheme();
+      const want = $('syncOn').checked;
+      if (state.config.sync && want !== syncOn()) {
+        try {
+          if (want) { await startSync(); toast('Your settings and saved stories now follow you to your other devices.'); }
+          else { await stopSync(); toast('Sync is off and the copy on the server is deleted.'); }
+        } catch { toast(want ? 'Could not switch sync on. Check your connection and try again.' : 'Could not switch sync off. Check your connection and try again.'); }
+      }
       resolve(true);
     }, { once: true });
     dlg.showModal();
@@ -469,6 +481,24 @@ async function main() {
   window.addEventListener('de:saved', paintSavedCount);
   paintSavedCount();
 
+  // Settings and saved stories that follow the reader between devices, if they switched that on.
+  if (state.config.sync) {
+    watchForChanges();
+    onSynced(async ({ prefsChanged, stopped }) => {
+      if (stopped) return toast('Sync was switched off from another device. This device keeps its own settings.');
+      if (!prefsChanged || !state.started) return; // before the first edition, it is simply built from the new settings
+      scroll.reset();
+      await loadEdition();
+      if (state.tab === 'scroll') scroll.show();
+      toast('Your settings were updated from another device.');
+    });
+    try {
+      if (!prefs.get().onboarded) { if (await adoptExisting()) toast('Your settings and saved stories from your other device are here.'); }
+      // A moment for changes made elsewhere to arrive, so the first edition is built once; a slow answer is applied when it comes.
+      else if (syncOn()) await Promise.race([syncNow(), new Promise((r) => setTimeout(r, 1500))]);
+    } catch { /* offline or unavailable: this device carries on with what it has */ }
+  }
+
   const p = prefs.get();
   const known = new Set(state.config.topics.map((t) => t.id));
   if (state.config.topics.length && (!p.onboarded || !(p.topics || []).some((t) => known.has(t)))) await runWelcome({ topics: state.config.topics, brand: state.config.brand });
@@ -476,6 +506,7 @@ async function main() {
 
   const initial = location.hash.slice(1);
   await loadEdition();
+  state.started = true;
   switchTab(TABS.includes(initial) ? initial : 'read', { push: false });
 }
 
