@@ -207,3 +207,20 @@ test('a save carries the server’s own time for the text, and that is what a de
   fill(J, [...Array.from({ length: SAVED_MAX }, (_, i) => story('cj' + String(i + 100), Date.now() - i * 1000)), { ...kept, savedAt: 1 }]);
   assert.deepEqual(outgoing().held, [['cj001', t0 + 12345]]);
 });
+
+test('a newer text of a story this device holds replaces its copy, even when the save time is the same', async () => {
+  resetSync();
+  const A = device(), B = device();
+  // A saved the first text last; B holds the text as an editor corrected it, saved earlier.
+  use(A); fill(A, [story('ck001', t0 + 500, { asOf: t0 + 100, headline: 'First text' })]);
+  await startSync();
+  use(B); fill(B, [story('ck001', t0 + 400, { asOf: t0 + 200, headline: 'Corrected text' })]);
+  await startSync();
+  assert.deepEqual(saved.list().map((s) => [s.headline, s.asOf, s.savedAt]), [['Corrected text', t0 + 200, t0 + 500]]);
+  // Back on A the save time has not moved, only the text has: it is stored all the same.
+  use(A);
+  await syncNow();
+  assert.deepEqual(saved.list().map((s) => [s.headline, s.asOf, s.savedAt]), [['Corrected text', t0 + 200, t0 + 500]]);
+  await syncNow();
+  assert.deepEqual(saved.list().map((s) => s.headline), ['Corrected text'], 'and it stays');
+});
