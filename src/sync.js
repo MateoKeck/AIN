@@ -19,6 +19,7 @@ import { DATA_DIR } from './paths.js';
 import { STORY_ID } from './editions.js';
 import { onWithdrawn } from './library.js';
 import { inviteActive, invitesLoaded } from './invites.js';
+import { tick, latest, seen } from './clock.js';
 
 const FILE = path.join(DATA_DIR, 'sync.json');
 export const SYNC = {
@@ -83,7 +84,10 @@ function setAside(file, why) {
   return empty();
 }
 const READER = /^(owner|[a-f0-9]{10})$/;
+// Removals recorded before a restart stay earlier than every text stamped after it (clock.js).
+const carryOn = () => seen(db.floor, ...Object.values(db.withdrawn));
 db = loadFrom(FILE);
+carryOn();
 let timer = null;
 let write = (file, data) => { writeFileSync(file + '.tmp', data, { mode: 0o600 }); renameSync(file + '.tmp', file); };
 function touch(ms = 2000) { if (!timer) { timer = setTimeout(flushSync, ms); timer.unref?.(); } }
@@ -135,7 +139,7 @@ const text = (v, max) => (typeof v === 'string' ? v.slice(0, max) : '');
  * served), sent back with the copy. Editors' removals are compared with this, never with the
  * device's clock. A copy without one cannot be shown to be newer than anything: it counts as oldest.
  */
-const stampOf = (asOf, now) => (Number.isFinite(asOf) && asOf > 0 ? Math.min(Math.floor(asOf), now) : 0);
+const stampOf = (asOf, now) => (Number.isFinite(asOf) && asOf > 0 ? Math.min(Math.floor(asOf), Math.max(now, latest())) : 0); // never later than the server can have stamped anything
 function cleanSaved(e, now) {
   if (!e || typeof e !== 'object' || typeof e.id !== 'string' || !STORY_ID.test(e.id) || typeof e.headline !== 'string' || !e.headline.trim() || !Number.isFinite(e.savedAt)) return null;
   const out = {
@@ -303,17 +307,19 @@ forgetInactive();
  * syncMerge). It is not written into the reader's own removals: those go by the devices'
  * clocks, and a story published again must stay saveable whatever a device's clock says.
  */
-export function withdrawSaved(ids, now = Date.now()) {
+export function withdrawSaved(ids, at = tick(), now = at) {
   let n = 0;
-  for (const id of ids) if (STORY_ID.test(id)) db.withdrawn[id] = now;
+  // `at` is a reading of the clock that stamps the texts themselves, taken now: later than the
+  // stamp of every text there is, whatever the wall clock says. `now` is for the upkeep only.
+  for (const id of ids) if (STORY_ID.test(id)) db.withdrawn[id] = at;
   for (const doc of Object.values(db.readers)) {
     if (doc.stoppedAt) continue;
-    for (const id of ids) if (Object.hasOwn(doc.saved, id) && !((doc.saved[id].asOf || 0) > now)) { delete doc.saved[id]; doc.at = now; n++; }
+    for (const id of ids) if (Object.hasOwn(doc.saved, id) && !((doc.saved[id].asOf || 0) > at)) { delete doc.saved[id]; doc.at = now; n++; }
   }
   if (ids.length) { pruneSync(now); flushSync(); }
   return n;
 }
-onWithdrawn((ids) => withdrawSaved(ids));
+onWithdrawn((ids) => withdrawSaved(ids, tick(), Date.now()));
 
 /** Upkeep: a "stopped" marker has done its job once every device has had time to see it. */
 export function pruneSync(now = Date.now()) {
@@ -338,7 +344,7 @@ export function syncStats() {
 
 /** Test helpers. */
 export function resetSync() { db = empty(); blocked = false; clearTimeout(timer); timer = null; }
-export function reloadSyncFromDisk() { blocked = false; db = loadFrom(FILE); }
+export function reloadSyncFromDisk() { blocked = false; db = loadFrom(FILE); carryOn(); }
 export const syncFile = FILE;
 /** Stand in for the disk (a test makes it fail); call with no argument to put the real one back. */
 export function setSyncWriter(fn) { write = fn || ((file, data) => { writeFileSync(file + '.tmp', data, { mode: 0o600 }); renameSync(file + '.tmp', file); }); }

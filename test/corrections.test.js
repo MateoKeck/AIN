@@ -100,6 +100,8 @@ test('removing a publisher is recorded as a count, and blanks the headline of a 
 
   await admin('/api/admin/remove-publisher', { group: 'bbc' });
   entries = await record();
+  // The BBC only shared its stories with others: none was removed, and the record says none.
+  assert.deepEqual([entries[0].kind, entries[0].count], ['publisher', 0], 'a count of none is still a count');
   const kept = entries.find((e) => e.kind === 'correction');
   assert.equal(kept.note, 'Fix to a shared story.');
   assert.ok(kept.headline, 'while the story is live its current headline is shown');
@@ -136,4 +138,8 @@ test('the record cannot grow without limit', () => {
   assert.equal(entries.length, LIBRARY.correctionsKept);
   assert.ok(entries.some((e) => e.note === 'Fix ' + (LIBRARY.correctionsKept + 24)), 'the newest are the ones kept');
   assert.ok(!entries.some((e) => e.note === 'Fix 0'));
+  // All of those were made within a few readings of the clock, many in the same millisecond:
+  // only the last is the one the story carries.
+  assert.deepEqual(entries.filter((e) => e.inForce).map((e) => e.note), ['Fix ' + (LIBRARY.correctionsKept + 24)]);
+  assert.ok(new Set(entries.map((e) => e.at)).size < entries.length, 'several did share a time');
 });
