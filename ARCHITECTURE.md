@@ -123,6 +123,13 @@ covered) still lives in the browser; syncing it across devices needs accounts, w
 
 Admin commands need `ADMIN_TOKEN` in `.env`. Without it the endpoints do not exist.
 
+The same controls are in the editor console at `/editor` (`public/editor.html`, `public/editor.js`).
+The console never keeps the admin token: it posts it once to `/api/admin/session` and gets an
+HttpOnly, `SameSite=Strict` cookie scoped to `/api/admin` that lasts eight hours. A request that
+relies on that cookie to change something must also come from one of the app's own pages
+(`Sec-Fetch-Site: same-origin`, or a matching `Origin` on older browsers); the admin script's
+`X-Admin-Token` header needs neither. Guesses at the token share the sign-in limiter.
+
 ## Access
 
 | Need | How it works |

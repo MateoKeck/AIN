@@ -39,7 +39,7 @@ async function keep(key, res) {
 self.addEventListener('fetch', (e) => {
   const url = new URL(e.request.url);
   if (e.request.method !== 'GET' || url.origin !== location.origin) return;
-  if (url.pathname.startsWith('/api/audio/') || url.pathname.startsWith('/api/image/') || url.pathname === '/api/episode' || url.pathname === '/login' || url.pathname === '/logout') return; // let the browser handle audio ranges, pictures and sign-in
+  if (url.pathname.startsWith('/api/audio/') || url.pathname.startsWith('/api/image/') || url.pathname === '/api/episode' || url.pathname === '/login' || url.pathname === '/logout' || url.pathname.startsWith('/editor') || url.pathname.startsWith('/api/admin/')) return; // let the browser handle audio ranges, pictures, sign-in and the editor console
   const isApi = url.pathname.startsWith('/api/');
   const cacheable = !isApi || OFFLINE_API.includes(url.pathname);
   e.respondWith(

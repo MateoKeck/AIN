@@ -59,7 +59,15 @@ npm run sources-doc
 
 `check-feeds` confirms every licensed feed is reachable, `costs` prints unit economics from recorded
 usage, and `sources-doc` regenerates [docs/SOURCES.md](docs/SOURCES.md). Editorial controls are
-`npm run admin -- <command>` (see [ARCHITECTURE.md](ARCHITECTURE.md)).
+`npm run admin -- <command>` (see [ARCHITECTURE.md](ARCHITECTURE.md)), or the editor console below.
+
+### Editor console
+
+With `ADMIN_TOKEN` set, open `/editor` in the app (there is a link at the foot of the Read page
+when you are signed in with your own code). It asks for the admin token once and then does
+everything the admin script does, from a browser: correct a story, lift a correction, remove and
+restore stories, remove and unblock publishers, make and revoke invite codes, and read the cost
+report.
 
 ### Inviting people
 

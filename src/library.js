@@ -214,10 +214,13 @@ export function correctStory(id, { headline, summary, article, note, clear } = {
  */
 export function removeStory(id, { urls = [], exists = false, now = Date.now(), until = null } = {}) {
   const had = !!db.stories[id] || exists || urls.length > 0;
+  // Kept so an editor looking at the list of removals can tell which story each one was.
+  const r = db.stories[id];
+  const title = String(r?.correction?.fields?.headline || r?.body?.headline || '').slice(0, 200);
   drop(id);
   // `until`: when the removal lapses by itself (a daily data story keeps the same id every day, so
   // taking down today's must not silence the rest of the week). Otherwise the retention period applies.
-  if (had) db.removed[id] = { at: now, urls: [...new Set(urls)].slice(0, MAX_REMOVED_URLS), ...(until ? { until } : {}) };
+  if (had) db.removed[id] = { at: now, urls: [...new Set(urls)].slice(0, MAX_REMOVED_URLS), ...(until ? { until } : {}), ...(title ? { title } : {}) };
   flushLibrary();
   return had;
 }
@@ -246,7 +249,7 @@ export function extendRemoval(urls) {
 }
 /** Addresses of every report that belonged to a removed story. */
 export const removedUrls = () => new Set(Object.values(db.removed).flatMap((x) => x.urls || []));
-export const removedStories = () => Object.entries(db.removed).map(([id, x]) => ({ id, at: x.at, reports: (x.urls || []).length }));
+export const removedStories = () => Object.entries(db.removed).map(([id, x]) => ({ id, at: x.at, reports: (x.urls || []).length, title: x.title || null, until: x.until || null }));
 /** Undo a removal: the story may appear again from the next refresh. */
 export function restoreStory(id) {
   const had = isRemoved(id);
@@ -309,6 +312,19 @@ export function libraryStats() {
 export function listStories() {
   return Object.values(db.stories).filter((r) => r.body).sort((a, b) => b.lastSeenAt - a.lastSeenAt)
     .map((r) => ({ id: r.id, version: r.version, headline: r.correction?.fields?.headline || r.body.headline, groups: r.groups, impressions: r.impressions, corrected: !!r.correction, lastSeenAt: r.lastSeenAt }));
+}
+/** Everything an editor needs to see before correcting one story: the text readers get now, and its record. */
+export function storyDetail(id) {
+  const r = Object.hasOwn(db.stories, id) ? db.stories[id] : null;
+  if (!r || !r.body) return null;
+  const shown = present(r);
+  return {
+    id: r.id, version: r.version, headline: shown.headline, summary: shown.summary, article: shown.article,
+    newsroom: { headline: r.body.headline, summary: r.body.summary }, // what the newsroom wrote, under any correction
+    writtenBy: r.body.generatedBy, groups: r.groups || [], impressions: r.impressions || 0,
+    firstSeenAt: r.firstSeenAt, lastSeenAt: r.lastSeenAt, correction: r.correction ? { at: r.correction.at, note: r.correction.note, fields: Object.keys(r.correction.fields || {}) } : null,
+    history: r.history,
+  };
 }
 
 /** Test helper. */
