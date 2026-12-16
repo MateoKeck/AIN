@@ -160,7 +160,8 @@ export function publicOrigin(req, fixed = PUBLIC_URL) {
   if (fixed) return fixed;
   const host = String(req.headers.host || '');
   const ok = /^[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:\d{1,5})?$/i.test(host) || /^\[[0-9a-f:]+\](:\d{1,5})?$/i.test(host);
-  return `${req.headers['x-forwarded-proto'] === 'https' ? 'https' : 'http'}://${ok ? host : `localhost:${PORT}`}`;
+  // Read as it is for cookies: a wrong guess here only produces a feed address that does not load.
+  return `${requestScheme(req, true)}://${ok ? host : `localhost:${PORT}`}`;
 }
 
 const PODCAST_PATH = /^\/podcast\/([a-z0-9]{5,10}\.[A-Za-z0-9_-]{32})\/(?:(feed\.xml)|episode\/(\d{4}-\d{2}-\d{2})-(\d{1,4})\.(mp3|m4a|json))$/;
