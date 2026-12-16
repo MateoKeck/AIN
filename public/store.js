@@ -172,6 +172,19 @@ export const saved = {
   },
 };
 
+/**
+ * What Settings keeps of the two lists a reader types: at most `max` of each. A subject in both
+ * is followed, since asking for more of something outranks asking for less. That is judged by
+ * the interests that are kept, not by everything typed: an interest beyond the limit is not
+ * followed, so it must not cancel its mute either.
+ */
+export function typedSubjects(interestsText, mutesText, max = 12) {
+  const same = (a, b) => a.trim().toLowerCase() === b.trim().toLowerCase();
+  const interests = String(interestsText || '').split(',').map((s) => s.trim()).filter(Boolean).slice(0, max);
+  const mutes = String(mutesText || '').split(',').map((s) => s.trim().toLowerCase()).filter((m) => m && !interests.some((i) => same(i, m))).slice(0, max);
+  return { interests, mutes };
+}
+
 // ---- Visits: when the reader was last here, for "since you were last here" ----
 const SAME_VISIT_MS = 30 * 60 * 1000; // coming back within half an hour is the same visit
 export const visits = {

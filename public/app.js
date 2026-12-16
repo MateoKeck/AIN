@@ -1,7 +1,7 @@
 // One personalized daily edition, four ways to follow it: Read, Listen, Watch, Scroll.
 // This file loads the edition once and hands the SAME stories to every format.
 import { $, h, api, ago, icon, setIcon, statusOf, extLink } from './dom.js';
-import { prefs, seen, saved, requestOrder, visits } from './store.js';
+import { prefs, seen, saved, requestOrder, visits, typedSubjects } from './store.js';
 import { Player } from './player.js';
 import { renderRead } from './read.js';
 import { createReader } from './article.js';
@@ -196,12 +196,16 @@ async function loadEdition() {
   state.keep.clear();
   // A failed request has been dealt with by fetchEdition: it puts the notice on the page when
   // nothing else can fill it. Anything else is a fault in drawing, and is reported.
-  try { await fetchEdition({ cleared: true }); } catch (e) { if (!e.request) console.error(e); }
+  // Says whether this attempt put the live edition on the page: not a copy kept on the device,
+  // not one the server marks as out of date, and not the page a failed request left behind.
+  let live = false;
+  try { live = (await fetchEdition({ cleared: true })) === true && !state.edition.savedCopy && !state.edition.stale; } catch (e) { if (!e.request) console.error(e); }
   // Listen or Watch may have been opened while the edition was loading. The narration asked for
   // then has drawn itself, or will when it arrives: clearing the views here would leave them
   // empty, since nothing asks for it a second time.
   if (!state.rundownPromise) { listen.render(null); watch.render(null); }
   if (state.tab === 'listen' || state.tab === 'watch') ensureRundown();
+  return live;
 }
 
 function ensureRundown() {
@@ -302,9 +306,8 @@ function openPrefs() {
       if (dlg.returnValue !== 'save') return resolve(false);
       prefs.set({
         topics: describe.topics(), described: describe.text(),
-        interests: $('interests').value.split(',').map((s) => s.trim()).filter(Boolean).slice(0, 12),
         // A subject typed into both boxes is followed: asking for more of something outranks asking for less.
-        mutes: $('mutes').value.split(',').map((s) => s.trim().toLowerCase()).filter((m) => m && !$('interests').value.split(',').some((i) => sameTerm(i, m))).slice(0, 12),
+        ...typedSubjects($('interests').value, $('mutes').value),
         general: $('general').value, count: Number($('count').value), visual: $('visual').value, autoplay: $('autoplay').checked,
         length: $('length').value, skipSeen: $('skipSeen').checked, theme: $('theme').value, onboarded: true,
       });
@@ -572,9 +575,12 @@ async function main() {
 
   // Coming back online brings the live edition back; going offline says what still works.
   window.addEventListener('online', async () => {
-    if (!state.edition?.savedCopy && !document.body.classList.contains('stale')) return;
-    await loadEdition();
-    if (state.edition && !state.edition.savedCopy) toast('Back online. Your edition is up to date.');
+    // A live edition already on the page is left as it is: loading it again would clear the page
+    // and stop the narration mid-sentence for a connection that only blinked. Anything else is
+    // loaded afresh: a copy kept on the device, an edition whose update failed, or none at all.
+    if (state.edition && !state.edition.savedCopy && !document.body.classList.contains('stale')) return;
+    // Said only when it is true: a request that fails again leaves its own notice on the page.
+    if (await loadEdition()) toast('Back online. Your edition is up to date.');
   });
   window.addEventListener('offline', () => toast('You’re offline. What is already on this device still works.'));
 
