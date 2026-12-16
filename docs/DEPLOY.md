@@ -125,6 +125,17 @@ To withdraw one person's access, run `npm run admin -- revoke-invite <inviteId>`
 `npm run admin -- invites`). To sign everyone out, change `ACCESS_CODE` (or `SESSION_SECRET`) and
 restart: every existing session ends, and invited readers sign in again with their own codes.
 
+## The podcast feed
+
+Readers can follow their daily briefing in a podcast app (Listen, then "Get this every day in your
+podcast app"). Two things to know before you turn on a paid voice:
+
+- A podcast app downloads the day's episode whether or not the person listens, so every follower's
+  briefing is voiced every day. Stories are voiced once and shared, and `TTS_DAILY_CHAR_LIMIT`
+  still caps the day's spend. Set `PODCAST_FEED=off` to switch the feed off.
+- The feed contains full links to the audio. They are built from the address the request arrived
+  at; if your proxy hides that, set `PUBLIC_URL=https://your.address`.
+
 ## What it costs to run
 
 - **Hosting**: the smallest instance on any of the hosts above is enough for a private beta.

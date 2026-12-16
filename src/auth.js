@@ -105,6 +105,26 @@ const ADMIN = process.env.ADMIN_TOKEN || '';
 export const adminEnabled = () => ADMIN.length >= 12; // refuse weak tokens outright
 export const validAdmin = (token) => adminEnabled() && typeof token === 'string' && crypto.timingSafeEqual(digest(token), digest(ADMIN));
 
+// ---- private podcast feed ---------------------------------------------------------------
+// A podcast app cannot sign in, so a feed address carries its own proof: whose feed it is and a
+// signature. It is signed with a key of its own (a leaked feed address is not a session), made
+// from the same secrets, so changing ACCESS_CODE or SESSION_SECRET replaces every feed address.
+const FEED_SECRET = crypto.createHash('sha256').update(`aina-podcast-feed|${process.env.SESSION_SECRET || ''}|${CODE}`).digest();
+const signFeed = (who) => crypto.createHmac('sha256', FEED_SECRET).update(who).digest('base64url').slice(0, 32);
+export const FEED_TOKEN = /^(owner|[a-f0-9]{10})\.[A-Za-z0-9_-]{32}$/;
+/** The feed token for the owner (invite null) or for one invited reader. */
+export const feedToken = (invite = null) => { const who = invite || 'owner'; return `${who}.${signFeed(who)}`; };
+/** Whose feed a token opens: { invite: null }, { invite: id } while that invite is active, or null. */
+export function feedOwner(token) {
+  if (typeof token !== 'string' || !FEED_TOKEN.test(token)) return null;
+  const [who, mac] = token.split('.');
+  const expected = Buffer.from(signFeed(who));
+  const got = Buffer.from(mac);
+  if (expected.length !== got.length || !crypto.timingSafeEqual(expected, got)) return null;
+  if (who === 'owner') return { invite: null };
+  return inviteActive(who) ? { invite: who } : null;
+}
+
 // The editor console's browser session: proof that this browser was given the admin token, without
 // keeping the token itself anywhere a script could read it. HttpOnly, SameSite=Strict, sent only
 // to /api/admin, and short-lived. Changing ADMIN_TOKEN (or SESSION_SECRET) ends every one.

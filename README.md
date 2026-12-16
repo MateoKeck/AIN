@@ -69,6 +69,14 @@ everything the admin script does, from a browser: correct a story, lift a correc
 restore stories, remove and unblock publishers, make and revoke invite codes, and read the cost
 report.
 
+### The briefing in a podcast app
+
+In Listen, "Get this every day in your podcast app" gives each reader a private feed address to
+paste into Apple Podcasts, Overcast or Pocket Casts. It carries their own topics and briefing
+length, needs a server voice (a paid voice key, or the Mac voice in development), and can be
+switched off with `PODCAST_FEED=off`. See [ARCHITECTURE.md](ARCHITECTURE.md) for how the day's
+episode is fixed and what happens when a story in it is corrected.
+
 ### Inviting people
 
 `ACCESS_CODE` is your own code. Give everyone else a personal one, so you can withdraw one
