@@ -14,11 +14,17 @@ const count = (n, one, many = one + 's') => `${n.toLocaleString()} ${n === 1 ? o
 
 class Locked extends Error {}
 
-async function call(path, { body, method } = {}) {
+/**
+ * `current`: for a page load, says whether that load still owns the page. A load that has been
+ * superseded must not send the editor to sign in or reopen the token gate: by the time its
+ * answer arrives they may have signed in again and a newer load may have succeeded.
+ */
+async function call(path, { body, method, current } = {}) {
   let res;
   try {
     res = await fetch(path, { method: method || (body ? 'POST' : 'GET'), headers: body ? { 'content-type': 'application/json' } : {}, body: body ? JSON.stringify(body) : undefined });
   } catch { throw new Error('Could not reach the server. Check your connection.'); }
+  if (current && !current() && (res.status === 401 || res.status === 403)) throw new Locked('superseded');
   if (res.status === 401) { location.href = '/login'; throw new Locked('Sign in to the app first.'); }
   const data = await res.json().catch(() => ({}));
   if (res.status === 403 && path !== '/api/admin/session') { showGate('signin', 'Your editor session has ended. Enter the admin token again.'); throw new Locked('locked'); }
@@ -99,17 +105,17 @@ $('edSignOut').addEventListener('click', async () => {
 // ---- loading -------------------------------------------------------------------------
 // Each loader returns what it fetched; `load` puts it into the shared state only if it is still the newest request.
 const LOADERS = {
-  stories: async () => { const [library, publishers] = await Promise.all([call('/api/admin/library'), call('/api/admin/publishers').then((r) => r.publishers)]); return { library, publishers }; },
-  removed: async () => ({ library: await call('/api/admin/library') }),
-  publishers: async () => ({ publishers: (await call('/api/admin/publishers')).publishers }),
-  invites: async () => ({ invites: await call('/api/admin/invites') }),
-  costs: async () => ({ costs: await call('/api/admin/costs?days=30') }),
+  stories: async (current) => { const [library, publishers] = await Promise.all([call('/api/admin/library', { current }), call('/api/admin/publishers', { current }).then((r) => r.publishers)]); return { library, publishers }; },
+  removed: async (current) => ({ library: await call('/api/admin/library', { current }) }),
+  publishers: async (current) => ({ publishers: (await call('/api/admin/publishers', { current })).publishers }),
+  invites: async (current) => ({ invites: await call('/api/admin/invites', { current }) }),
+  costs: async (current) => ({ costs: await call('/api/admin/costs?days=30', { current }) }),
 };
 async function load(tab = state.tab) {
   const mine = ++state.loading;
   let got;
   // Only the newest load speaks: a superseded one must not put its error above another tab's panel.
-  try { got = await LOADERS[tab](); } catch (e) { if (mine === state.loading && !(e instanceof Locked)) say(e.message, 'bad'); return; }
+  try { got = await LOADERS[tab](() => mine === state.loading); } catch (e) { if (mine === state.loading && !(e instanceof Locked)) say(e.message, 'bad'); return; }
   // A newer load has the page now. An older answer must not replace what that one fetched, or a
   // story an editor has just removed could be listed again.
   if (mine !== state.loading) return;
