@@ -36,7 +36,7 @@ cp .env.example .env
 | `ACCESS_CODE` | Reachable from other devices; asks for the code | Reachable from this computer only |
 | `ANTHROPIC_API_KEY` | Claude writes summaries, takeaways and spoken scripts, checked against the sources | Each story shows the source's own words |
 | `OPENAI_API_KEY` or `ELEVENLABS_API_KEY` | Natural narration, generated once per story and cached | Mac system voice (development only) or the device's voice |
-| `ADMIN_TOKEN` | Corrections, story and publisher removal, and the cost report | Those endpoints do not exist |
+| `ADMIN_TOKEN` | Corrections, story and publisher removal, personal invite codes, and the cost report | Those endpoints do not exist |
 | `TRUST_PROXY=1` | Set this when the app runs behind a host's proxy or load balancer, so sign-in attempts are counted per visitor | Attempts are counted per connecting address |
 
 Other commands:
@@ -60,6 +60,26 @@ npm run sources-doc
 `check-feeds` confirms every licensed feed is reachable, `costs` prints unit economics from recorded
 usage, and `sources-doc` regenerates [docs/SOURCES.md](docs/SOURCES.md). Editorial controls are
 `npm run admin -- <command>` (see [ARCHITECTURE.md](ARCHITECTURE.md)).
+
+### Inviting people
+
+`ACCESS_CODE` is your own code. Give everyone else a personal one, so you can withdraw one
+person's access without touching anyone else's, and see who has opened the app:
+
+```bash
+npm run admin -- invite "Dana Okafor"
+```
+
+```bash
+npm run admin -- invites
+```
+
+```bash
+npm run admin -- revoke-invite <inviteId>
+```
+
+The code is shown once, when it is made; only a hash of it is stored. The list shows when each
+person last opened their edition and on how many days. It never records which stories they read.
 
 ## How an edition is made
 

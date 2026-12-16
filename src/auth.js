@@ -1,6 +1,8 @@
-// Private access: one shared access code (ACCESS_CODE) for early users and investors.
-// With no code set, the server only listens on this computer (localhost).
+// Private access. ACCESS_CODE is the owner's code; invited readers each get a personal code
+// (src/invites.js) that can be withdrawn on its own.
+// With no ACCESS_CODE set, the server only listens on this computer (localhost).
 import crypto from 'node:crypto';
+import { inviteForCode, inviteActive, INVITE_ID } from './invites.js';
 
 const CODE = process.env.ACCESS_CODE || '';
 // Sessions are signed with a key made from BOTH the session secret and the access code, so changing
@@ -24,22 +26,47 @@ export function checkCode(input) {
   return authRequired() && crypto.timingSafeEqual(digest(input), digest(CODE));
 }
 
-export function sessionCookie(secure, now = Date.now()) {
+/**
+ * Whose code this is: { invite: null } for the owner's ACCESS_CODE, { invite: id } for a personal
+ * invite code, or null when it is neither.
+ */
+export function signIn(input) {
+  if (!authRequired()) return null;
+  if (checkCode(input)) return { invite: null };
+  const invite = inviteForCode(input);
+  return invite ? { invite: invite.id } : null;
+}
+
+/** The owner's cookie is "expiry.mac"; an invited reader's is "expiry.inviteId.mac". */
+export function sessionCookie(secure, now = Date.now(), invite = null) {
   const exp = String(now + MAX_AGE_S * 1000);
-  return `${COOKIE}=${exp}.${sign(exp)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${MAX_AGE_S}${secure ? '; Secure' : ''}`;
+  const payload = invite ? `${exp}.${invite}` : exp;
+  return `${COOKIE}=${payload}.${sign(payload)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${MAX_AGE_S}${secure ? '; Secure' : ''}`;
 }
 export const clearCookie = () => `${COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`;
 
-export function validSession(cookieHeader = '', now = Date.now()) {
-  if (!authRequired()) return true;
+/**
+ * Who a request comes from: { invite: null } (the owner, or anyone when no sign-in is required),
+ * { invite: id } (an invited reader whose code is still active), or null (not signed in).
+ * A revoked invite's cookie stops working here, on its very next request.
+ */
+export function sessionOf(cookieHeader = '', now = Date.now()) {
+  if (!authRequired()) return { invite: null };
   const m = new RegExp(`(?:^|;\\s*)${COOKIE}=([^;]+)`).exec(cookieHeader);
-  if (!m) return false;
-  const [exp, mac] = m[1].split('.');
-  if (!exp || !mac || !/^\d+$/.test(exp) || Number(exp) < now) return false;
-  const expected = Buffer.from(sign(exp));
+  if (!m) return null;
+  const parts = m[1].split('.');
+  if (parts.length !== 2 && parts.length !== 3) return null;
+  const mac = parts.pop();
+  const [exp, invite] = parts;
+  if (!exp || !mac || !/^\d+$/.test(exp) || Number(exp) < now) return null;
+  if (invite !== undefined && !INVITE_ID.test(invite)) return null;
+  const expected = Buffer.from(sign(parts.join('.')));
   const got = Buffer.from(mac);
-  return expected.length === got.length && crypto.timingSafeEqual(expected, got);
+  if (expected.length !== got.length || !crypto.timingSafeEqual(expected, got)) return null;
+  if (invite && !inviteActive(invite)) return null;
+  return { invite: invite || null };
 }
+export const validSession = (cookieHeader = '', now = Date.now()) => sessionOf(cookieHeader, now) !== null;
 
 /** Returns false once an address has made too many wrong guesses in the window. */
 export function allowAttempt(ip, now = Date.now()) {

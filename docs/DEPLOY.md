@@ -15,7 +15,11 @@ create.
    Every option below gives you HTTPS.
 3. Keep `DATA_DIR` on a disk that survives restarts, or every restart re-voices the day's audio
    (which costs money once a paid voice is connected).
-4. Set `ADMIN_TOKEN` if you want corrections, publisher removal and the cost report.
+4. Set `ADMIN_TOKEN` if you want corrections, publisher removal, personal invite codes and the
+   cost report.
+5. Keep `ACCESS_CODE` to yourself and give each person their own code with
+   `npm run admin -- invite "Their name"`. Anyone who knows `ACCESS_CODE` can only be removed by
+   changing it for everybody.
 
 ## Option A: your own Mac, shared privately (free, good for a first demo)
 
@@ -116,8 +120,9 @@ Only guesses that got past the per-visitor limit count toward it, so one address
 up. It stops a distributed guessing run; the trade-off is that such a run, from many addresses,
 can briefly block new sign-ins (people already signed in are unaffected). Choose a long access code.
 
-To withdraw access, change `ACCESS_CODE` (or `SESSION_SECRET`) and restart: every existing
-session ends.
+To withdraw one person's access, run `npm run admin -- revoke-invite <inviteId>` (the id is in
+`npm run admin -- invites`). To sign everyone out, change `ACCESS_CODE` (or `SESSION_SECRET`) and
+restart: every existing session ends, and invited readers sign in again with their own codes.
 
 ## What it costs to run
 
