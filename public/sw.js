@@ -1,5 +1,5 @@
 // Network-first everywhere (news and UI should always be fresh); cache is the offline fallback.
-const SHELL = 'shell-v10';
+const SHELL = 'shell-v11';
 const DATA = 'data-v3';
 const ASSETS = ['/', '/index.html', '/styles.css', '/app.js', '/dom.js', '/store.js', '/player.js', '/read.js', '/article.js', '/listen.js', '/watch.js', '/scroll.js', '/welcome.js', '/sync.js', '/interests.js', '/broadcast.js', '/visuals.js', '/worldmap.js', '/icon.svg', '/icon-180.png', '/icon-192.png', '/icon-512.png', '/manifest.webmanifest'];
 const OFFLINE_API = ['/api/edition', '/api/rundown', '/api/feed', '/api/config', '/api/topics', '/api/sources'];

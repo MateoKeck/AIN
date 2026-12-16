@@ -7,7 +7,7 @@ const emit = (name, detail) => window.dispatchEvent(new CustomEvent(name, { deta
 export const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
 
 // ---- Preferences -----------------------------------------------------------
-const PREF_DEFAULTS = { topics: null, interests: [], mutes: [], described: '', general: 'balanced', count: 12, visual: 'balanced', autoplay: false, length: 'standard', skipSeen: true, speed: 1, theme: 'auto', onboarded: false };
+const PREF_DEFAULTS = { topics: null, interests: [], mutes: [], described: '', general: 'balanced', count: 12, visual: 'balanced', autoplay: false, length: 'standard', skipSeen: true, speed: 1, theme: 'auto', textSize: 'default', onboarded: false };
 export const prefs = {
   get() {
     const p = { ...PREF_DEFAULTS, ...get('de:prefs', {}) };
@@ -41,7 +41,7 @@ export const prefs = {
 };
 
 // ---- Sync across devices (opt-in; see sync.js) ------------------------------
-// The settings that follow a reader to their other devices. The colour theme stays per device.
+// The settings that follow a reader to their other devices. The colour theme and the text size stay per device.
 export const CARRIED = ['topics', 'interests', 'mutes', 'described', 'general', 'count', 'visual', 'autoplay', 'length', 'skipSeen', 'speed', 'onboarded'];
 export const carried = (p) => Object.fromEntries(CARRIED.map((k) => [k, p[k]]));
 // on: this device takes part. since: when it was switched on here. prefsAt: when the settings last

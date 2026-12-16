@@ -90,13 +90,14 @@ says plainly when it asked for something no licensed source provides. No model c
 
 ## Beyond the edition
 
-`src/explore.js` answers three requests a reader can make. None of them changes the edition, and
+`src/explore.js` answers four requests a reader can make. None of them changes the edition, and
 none runs unless the reader asks.
 
 | Request | What comes back | Rules |
 | --- | --- | --- |
 | Continue reading (`/api/more`) | The day's other stories that passed the source checks, eight per page, with how many remain | The reader's stated interests first, then their topics, then the rest; importance decides within each group, never clicks. Every story carries its reason. The last page says so. |
 | Read more about this (`/api/story/more`) | Each report behind the story (best source first), the full licensed text when it is longer than the page, a timeline of who reported it when and what the newsroom changed, and an optional AI briefing | A source's own words appear only where its licence allows the text to be reproduced; other newsrooms are linked, not quoted. The story model carries `deeper`, so the button only appears when there is something further to show. |
+| Search (`/api/search?q=`) | Up to twelve of today's stories that mention every word asked for, and how many matched in all | The pool is the same one the edition is chosen from: nothing that failed the source checks, nothing an editor removed. Words are matched from the start of a word, as plain text (never as a pattern), six at most. A headline match ranks first, then importance. The answer is `no-store`, the service worker does not keep it, and the words are neither logged nor counted. |
 | More like this (same request) | Up to four of today's stories nearest to this one, and up to four names from it to follow | Likeness is shared names first, then headline words, field, topic and region, with a floor: nothing similar means an empty list. Names must be proper nouns the reports repeat. Following a name adds it to the reader's own interests in their browser; it is their action, visible and removable in settings. |
 
 The AI briefing is written once per story version from the same source excerpts as the story,

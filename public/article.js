@@ -115,6 +115,24 @@ function relatedEl(d, ctx) {
   ];
 }
 
+/**
+ * Passing a story on. The app is private, so what is shared is the headline and a link to the
+ * original report at its publisher, which anyone can open. Nothing goes through this server.
+ */
+function shareButton(s, first, ctx) {
+  const share = async () => {
+    const url = /^https?:\/\//i.test(first.url || '') ? first.url : '';
+    if (!url) return ctx.toast('This story has no link to pass on.');
+    if (typeof navigator.share === 'function') {
+      try { await navigator.share({ title: s.headline, text: s.headline, url }); return; }
+      catch (e) { if (e?.name === 'AbortError') return; /* closed without sharing */ }
+    }
+    try { await navigator.clipboard.writeText(`${s.headline}\n${url}`); ctx.toast(`Copied the headline and the link to ${first.source}.`); }
+    catch { ctx.toast('Could not copy the link. Use “Read the original” below instead.'); }
+  };
+  return h('button', { type: 'button', class: 'pill-btn', onclick: share, title: `Share the headline and the link to ${first.source}` }, icon('share'), 'Share');
+}
+
 export function createReader(ctx) {
   const root = $('reader');
   const body = $('readerBody');
@@ -154,7 +172,8 @@ export function createReader(ctx) {
       h('div', { class: 'story-actions' },
         also ? h('button', { type: 'button', class: 'pill-btn', onclick: () => ctx.openStory(s.id, 'listen', s) }, icon('listen'), 'Listen') : null,
         also ? h('button', { type: 'button', class: 'pill-btn', onclick: () => ctx.openStory(s.id, 'watch', s) }, icon('watch'), 'Watch') : null,
-        saveButton(s, { text: true })),
+        saveButton(s, { text: true }),
+        first ? shareButton(s, first, ctx) : null),
       visual,
       points.length >= 2 ? h('div', { class: 'keypoints' }, h('h2', {}, 'Key points'), h('ul', {}, points.map((t) => h('li', {}, t)))) : null,
       showBody ? h('div', { class: 'reader-text' }, paragraphs.map((p) => h('p', {}, p))) : null,

@@ -205,6 +205,32 @@ export function subjectsOf(c) {
   return out;
 }
 
+// ---- search ------------------------------------------------------------------------------
+export const SEARCH_MAX = 12; // a short list to choose from, not a feed
+/** The words of a search, cleaned the way interests are: lower case, letters and digits, at most six of them. */
+export function searchTerms(q) {
+  return [...new Set(String(q || '').slice(0, 80).toLowerCase().replace(/[^\p{L}\p{N} '&-]/gu, ' ').split(/\s+/).filter((w) => w.length >= 2))].slice(0, 6);
+}
+/**
+ * Today's verified stories that mention every word searched for. The same pool as the edition
+ * and Continue reading: nothing that failed the source checks, nothing from outside today's
+ * newsroom. A match in a headline counts for more than one in the text; importance breaks ties.
+ * What a reader searches for is not kept or counted.
+ */
+export async function searchFor(q, profile) {
+  const terms = searchTerms(q);
+  if (!terms.length) return { q: '', terms, stories: [], total: 0 };
+  const inText = interestMatcher(terms);
+  const inHeadline = terms.map((t) => new RegExp('\\b' + t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i'));
+  const matchOf = interestMatcher(profile?.interests || []);
+  const hits = getState().assessed
+    .filter((c) => c.status !== 'excluded' && inText(c).length === terms.length)
+    .map((c) => ({ c, score: inHeadline.filter((re) => c.articles.some((a) => re.test(a.title))).length }))
+    .sort((a, b) => b.score - a.score || b.c.importance - a.c.importance);
+  const stories = await Promise.all(hits.slice(0, SEARCH_MAX).map(({ c }) => writeStory({ ...c, matched: matchOf(c), placement: 'search', searched: terms.join(' ') })));
+  return { q: terms.join(' '), terms, stories, total: hits.length };
+}
+
 /** One story by id, for a reader who asked for it by name (from the corrections record). Null when today's newsroom does not hold it. */
 export async function storyFor(id, profile) {
   const c = getState().assessed.find((x) => x.id === id && x.status !== 'excluded');

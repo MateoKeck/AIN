@@ -1,6 +1,6 @@
 // One personalized daily edition, four ways to follow it: Read, Listen, Watch, Scroll.
 // This file loads the edition once and hands the SAME stories to every format.
-import { $, h, api, ago, icon, setIcon, statusOf, extLink } from './dom.js';
+import { $, h, api, ago, icon, setIcon, statusOf, extLink, seenTag } from './dom.js';
 import { prefs, seen, saved, requestOrder, visits } from './store.js';
 import { Player } from './player.js';
 import { renderRead } from './read.js';
@@ -54,6 +54,13 @@ function applyTheme() {
   const t = prefs.get().theme;
   if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t;
   else delete document.documentElement.dataset.theme;
+}
+
+/** Larger text for reading, for those who want it. Kept on this device, like the theme. */
+function applyTextSize() {
+  const t = prefs.get().textSize;
+  if (t === 'large' || t === 'larger') document.documentElement.dataset.text = t;
+  else delete document.documentElement.dataset.text;
 }
 
 function applyBrand() {
@@ -287,6 +294,7 @@ function openPrefs() {
   $('length').value = p.length;
   $('skipSeen').checked = p.skipSeen !== false;
   $('theme').value = p.theme || 'auto';
+  $('textSize').value = ['large', 'larger'].includes(p.textSize) ? p.textSize : 'default';
   $('syncSection').hidden = !state.config.sync;
   $('syncOn').checked = syncOn();
   $('syncNote').textContent = 'A copy is kept on this server under your sign-in. What you read, hear or watch stays on this device. Whichever device changed its settings most recently sets them for all. Switching this off deletes the copy and stops it on your other devices.'
@@ -303,9 +311,10 @@ function openPrefs() {
         // A subject typed into both boxes is followed: asking for more of something outranks asking for less.
         mutes: $('mutes').value.split(',').map((s) => s.trim().toLowerCase()).filter((m) => m && !$('interests').value.split(',').some((i) => sameTerm(i, m))).slice(0, 12),
         general: $('general').value, count: Number($('count').value), visual: $('visual').value, autoplay: $('autoplay').checked,
-        length: $('length').value, skipSeen: $('skipSeen').checked, theme: $('theme').value, onboarded: true,
+        length: $('length').value, skipSeen: $('skipSeen').checked, theme: $('theme').value, textSize: $('textSize').value, onboarded: true,
       });
       applyTheme();
+      applyTextSize();
       const want = $('syncOn').checked;
       if (state.config.sync && want !== syncOn()) {
         try {
@@ -422,6 +431,53 @@ function afterReading() {
   loadEdition();
 }
 
+// ---- search: today's verified stories, nothing else ---------------------------
+const search = { timer: 0, run: 0, last: '' };
+function openSearch() {
+  const input = $('searchInput');
+  input.value = '';
+  search.last = '';
+  search.run++; // an answer still on its way belongs to the search before this one
+  $('searchResults').replaceChildren();
+  $('searchStatus').textContent = 'Search covers the stories in today’s newsroom that passed the source checks. What you look for is not kept.';
+  $('searchDialog').showModal();
+  input.focus();
+}
+async function runSearch() {
+  clearTimeout(search.timer);
+  const q = $('searchInput').value.trim();
+  if (q === search.last) return;
+  search.last = q;
+  const mine = ++search.run;
+  const status = $('searchStatus'), list = $('searchResults');
+  if (q.length < 2) { list.replaceChildren(); status.textContent = q ? 'Keep typing: at least two letters.' : 'Search covers the stories in today’s newsroom that passed the source checks. What you look for is not kept.'; return; }
+  status.textContent = 'Looking…';
+  let found;
+  try { found = await api('/api/search?' + prefs.query(undefined, { q })); }
+  catch {
+    if (mine !== search.run) return;
+    search.last = ''; // so the same words can be tried again
+    list.replaceChildren();
+    status.textContent = navigator.onLine === false ? 'Search needs a connection. Your saved edition is still here to read.' : 'Could not search just now. Try again in a moment.';
+    return;
+  }
+  if (mine !== search.run) return; // a newer search has been asked for since
+  keepExtra(found.stories);
+  if (!found.stories.length) {
+    list.replaceChildren();
+    status.textContent = found.terms.length ? `Nothing in today’s newsroom mentions ${found.terms.length > 1 ? 'all of ' : ''}“${found.q}”. Search covers today’s verified stories, not the wider web.` : 'Type a name, a place or a subject.';
+    return;
+  }
+  status.textContent = found.total > found.stories.length ? `The ${found.stories.length} closest of ${found.total} stories.` : `${found.total} ${found.total === 1 ? 'story' : 'stories'}.`;
+  list.replaceChildren(...found.stories.map((r) => {
+    const st = statusOf(r);
+    return h('li', {},
+      h('button', { type: 'button', class: 'related-open', onclick: () => { $('searchDialog').close(); openStory(r.id, 'read', r); } }, r.headline),
+      r.summary ? h('p', { class: 'related-dek' }, r.summary) : null,
+      h('div', { class: 'meta' }, h('span', { class: st.kind }, st.short), h('span', {}, labels[(r.topics || [])[0]] || 'News'), r.publishedAt ? h('span', {}, ago(r.publishedAt)) : null, seenTag(r.id, 'read')));
+  }));
+}
+
 // ---- the record of what editors changed -------------------------------------------
 const CHANGE_KIND = { correction: 'Correction', lifted: 'Correction lifted', removed: 'Story removed', publisher: 'Publisher removed' };
 async function openCorrections() {
@@ -490,6 +546,7 @@ async function openPodcast() {
 async function main() {
   document.querySelectorAll('[data-icon]').forEach((el) => el.replaceWith(icon(el.dataset.icon)));
   applyTheme();
+  applyTextSize();
   try { state.config = { ...state.config, ...(await api('/api/config')) }; }
   catch (e) { if (e.message === 'sign in required') return; }
   for (const t of state.config.topics) labels[t.id] = t.label;
@@ -519,6 +576,11 @@ async function main() {
     location.href = '/logout';
   });
   $('savedBtn').addEventListener('click', openSaved);
+  $('searchBtn').addEventListener('click', openSearch);
+  $('searchInput').addEventListener('input', () => { clearTimeout(search.timer); search.timer = setTimeout(runSearch, 280); });
+  // Enter searches at once. The sheet is a form, and without this Enter would close it.
+  $('searchForm').addEventListener('submit', (e) => { e.preventDefault(); runSearch(); });
+  $('searchDialog').addEventListener('close', () => { clearTimeout(search.timer); search.run++; });
   $('aboutBtn').addEventListener('click', openAbout);
   $('correctionsBtn').addEventListener('click', openCorrections);
   $('count').addEventListener('input', () => { $('countOut').textContent = $('count').value; });

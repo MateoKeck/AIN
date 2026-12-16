@@ -146,6 +146,7 @@ function whyFor(c) {
   if (c.placement === 'more-topic') return `More from a topic you follow${TOPIC_LABELS[c.moreTopic] ? ': ' + TOPIC_LABELS[c.moreTopic] : ''}. It ranked below the stories in your edition.`;
   if (c.placement === 'more-muted') return `You asked to see fewer stories about: ${c.muted.join(', ')}. It is listed last, because you asked to see the rest of today’s stories.`;
   if (c.placement === 'more') return 'Outside the topics you follow. You asked to see more of today’s stories.';
+  if (c.placement === 'search') return `You searched today’s stories for “${c.searched}”.`;
   if (c.placement === 'lookup') return 'You opened this story yourself. It is not part of your edition.';
   if (c.placement === 'related') return 'Similar to a story you were reading: it names the same people or organizations, or covers the same field.';
   if (c.placement && TOPIC_LABELS[c.placement]) return `From a topic you follow: ${TOPIC_LABELS[c.placement]}.`;
