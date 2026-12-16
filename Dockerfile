@@ -21,6 +21,7 @@ EXPOSE 3000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
   CMD wget -q -O /dev/null http://127.0.0.1:3000/login || exit 1
 
-# The app listens on all interfaces only when ACCESS_CODE is set. Without one it binds to
-# 127.0.0.1 inside the container and is unreachable, so it can never be exposed by accident.
+# With HOST unset, the app listens on all interfaces only when ACCESS_CODE is set; without one
+# it binds to 127.0.0.1 inside the container and is unreachable. An explicit HOST overrides
+# that, so setting HOST=0.0.0.0 without ACCESS_CODE would serve the app with no sign-in.
 CMD ["node", "src/server.js"]

@@ -1,7 +1,9 @@
 // Editorial controls for a RUNNING server. Needs ADMIN_TOKEN in .env (12+ characters).
 //   npm run admin -- library
 //   npm run admin -- correct <storyId> "Correction note" ["New summary"]
-//   npm run admin -- remove-story <storyId>
+//   npm run admin -- lift-correction <storyId>     (show the newsroom text again)
+//   npm run admin -- remove-story <storyId>        (stays removed across refreshes, with any later report on it)
+//   npm run admin -- restore-story <storyId>
 //   npm run admin -- remove-publisher <group>      (e.g. globalvoices: deletes its content and blocks re-ingestion)
 //   npm run admin -- unblock-publisher <group>
 import '../src/env.js';
@@ -18,7 +20,9 @@ const call = async (method, path, body) => {
 const routes = {
   library: () => call('GET', '/api/admin/library'),
   correct: () => call('POST', '/api/admin/correct', { id: a, note: b, summary: c }),
+  'lift-correction': () => call('POST', '/api/admin/correct', { id: a, clear: true }),
   'remove-story': () => call('POST', '/api/admin/remove-story', { id: a }),
+  'restore-story': () => call('POST', '/api/admin/restore-story', { id: a }),
   'remove-publisher': () => call('POST', '/api/admin/remove-publisher', { group: a }),
   'unblock-publisher': () => call('POST', '/api/admin/unblock-publisher', { group: a }),
 };

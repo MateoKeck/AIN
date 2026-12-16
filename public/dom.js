@@ -86,7 +86,12 @@ export function statusOf(s) {
   const n = s.independentSources || 1;
   if (s.status === 'confirmed') return { kind: 'confirmed', short: 'Confirmed', text: `✓ Confirmed · ${n} sources`, detail: `${n} independent newsrooms reported this.` };
   if (s.status === 'data') return { kind: 'data', short: 'Official data', text: `Official data · ${sourceNames(s, 2)}`, detail: 'Figures taken directly from official open data. No one’s interpretation is added.' };
-  if (s.status === 'analysis') return { kind: 'analysis', short: 'Analysis', text: `Analysis · ${s.leadSource}`, detail: 'A feature or explainer from one newsroom, not a breaking news report.' };
+  if (s.status === 'analysis') {
+    const outlets = new Set((s.citations || []).filter((c) => c.kind !== 'official').map((c) => c.source)).size || 1;
+    return outlets > 1
+      ? { kind: 'analysis', short: 'Analysis', text: `Analysis · ${s.leadSource} + ${outlets - 1} more`, detail: `Features or explainers from ${outlets} newsrooms. Analysis does not confirm analysis: this is not a verified news report.` }
+      : { kind: 'analysis', short: 'Analysis', text: `Analysis · ${s.leadSource}`, detail: 'A feature or explainer from one newsroom, not a breaking news report.' };
+  }
   if (s.status === 'official') {
     if (s.disclosure) return { kind: 'official', short: 'Public release', text: `Public release · ${s.leadSource}`, detail: s.disclosure };
     return { kind: 'official', short: 'Direct from source', text: `Direct from source · ${s.leadSource}`, detail: 'Published by the organization itself. Not independently reported.' };
@@ -162,4 +167,15 @@ export function extLink(url, ...children) {
 export function iconButton(name, label, { cls = 'icon-btn', text = false, onclick } = {}) {
   const b = h('button', { type: 'button', class: cls, 'aria-label': label, title: label, onclick }, icon(name), text ? h('span', {}, label) : null);
   return b;
+}
+
+/**
+ * While a full-screen layer (the reader, the welcome) is open, what lies behind it is out of
+ * reach of the keyboard and of screen readers, the same as it is out of sight.
+ */
+export function holdBehind(on, extra = []) {
+  for (const sel of ['.appbar', '.tabs', '#banner', '#main', ...extra]) {
+    const el = document.querySelector(sel);
+    if (el) el.inert = on;
+  }
 }

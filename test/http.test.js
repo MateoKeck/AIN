@@ -4,10 +4,12 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 
 process.env.ACCESS_CODE = 'correct-horse'; // must be set before the server modules load
+process.env.TRUST_PROXY = '1';             // these tests play the part of our own reverse proxy, which adds X-Forwarded-For
 const { SOURCES } = await import('../src/sources.js');
 const { toArticle } = await import('../src/ingest.js');
 const { setArticles } = await import('../src/pipeline.js');
-const { start, server } = await import('../src/server.js');
+const { start, server, clientIp, encodingFor } = await import('../src/server.js');
+const { allowAttempt, clearAttempts, resetAttempts, trackedAddresses } = await import('../src/auth.js');
 const { sampleArticles } = await import('./fixtures/stories.js');
 
 const now = Date.now();
@@ -37,9 +39,11 @@ test('wrong codes are rejected and rate limited; the right code signs in', async
   assert.equal((await post('/api/login', { code: 'nope' })).status, 401);
   assert.equal((await post('/api/login', {})).status, 401);
   let last = 0;
-  for (let i = 0; i < 10; i++) last = (await post('/api/login', { code: 'guess' + i }, { 'x-forwarded-for': '203.0.113.9' })).status;
-  assert.equal(last, 429, 'repeated guesses from one address are locked out');
-  const ok = await post('/api/login', { code: 'correct-horse' });
+  // The guesser also claims a different address each time; only the entry our proxy appended (the last) counts.
+  for (let i = 0; i < 10; i++) last = (await post('/api/login', { code: 'guess' + i }, { 'x-forwarded-for': `10.9.8.${i}, 203.0.113.9` })).status;
+  assert.equal(last, 429, 'repeated guesses from one address are locked out, whatever address they claim');
+  assert.equal((await post('/api/login', { code: 'correct-horse' }, { 'x-forwarded-for': '203.0.113.9' })).status, 429, 'a locked-out address stays locked out');
+  const ok = await post('/api/login', { code: 'correct-horse' }, { 'x-forwarded-for': '198.51.100.7' });
   assert.equal(ok.status, 200);
   const set = ok.headers.get('set-cookie');
   assert.match(set, /HttpOnly/);
@@ -47,6 +51,77 @@ test('wrong codes are rejected and rate limited; the right code signs in', async
   cookie = set.split(';')[0];
   assert.equal((await get('/', { headers: { cookie: cookie + 'x' } })).status, 302, 'a tampered session is refused');
   assert.equal((await get('/')).status, 200);
+});
+
+test('the sign-in limiter cannot be dodged with a made-up address, and never grows without limit', () => {
+  const req = (remoteAddress, forwarded) => ({ socket: { remoteAddress }, headers: forwarded ? { 'x-forwarded-for': forwarded } : {} });
+  // Not behind a proxy: the header is whatever the client typed, so it is ignored.
+  assert.equal(clientIp(req('198.51.100.20', '1.2.3.4'), false), '198.51.100.20');
+  assert.equal(clientIp(req('::ffff:198.51.100.20'), false), '198.51.100.20');
+  // Behind our proxy: the last entry is the one the proxy saw; earlier ones are the client's own claims.
+  assert.equal(clientIp(req('127.0.0.1', '1.2.3.4, 198.51.100.21'), true), '198.51.100.21');
+  // One IPv6 subscriber holds a whole /64 and could otherwise use a new address for every guess.
+  assert.equal(clientIp(req('2001:db8:aa:bb:1:2:3:4'), false), clientIp(req('2001:db8:aa:bb:ffff::9'), false));
+  assert.notEqual(clientIp(req('2001:db8:aa:bb::1'), false), clientIp(req('2001:db8:aa:cc::1'), false));
+
+  // However the address is abbreviated, the same /64 is the same visitor.
+  assert.equal(clientIp(req('2001:db8::a:b:c:1'), false), clientIp(req('2001:db8:0:0:f:b:c:2'), false));
+  assert.equal(clientIp(req('2001:db8:1::5'), false), clientIp(req('2001:db8:1:0:5::6'), false));
+  assert.equal(clientIp(req('2001:0db8:0001:0000::1'), false), '2001:db8:1:0::/64');
+  assert.equal(clientIp(req('::1'), false), '0:0:0:0::/64');
+  assert.equal(clientIp(req('fe80::1%en0'), false), 'fe80:0:0:0::/64');
+
+  resetAttempts();
+  const t = 1_000_000;
+  for (let i = 0; i < 8; i++) assert.equal(allowAttempt('a', t), true);
+  assert.equal(allowAttempt('a', t), false, 'ninth guess in the window is refused');
+  assert.equal(allowAttempt('a', t + 16 * 60 * 1000), true, 'and allowed again once the window has passed');
+  // A flood from many addresses: each gets its own small allowance, but together they hit a shared ceiling.
+  resetAttempts();
+  let allowed = 0;
+  for (let i = 0; i < 20000; i++) if (allowAttempt('flood-' + i, t)) allowed++;
+  assert.ok(allowed <= 300, `shared ceiling held (${allowed} allowed)`);
+  assert.ok(trackedAddresses() <= 5000, `table stayed bounded (${trackedAddresses()})`);
+  // One address hammering the form uses up its own allowance, not everyone's.
+  resetAttempts();
+  let through = 0;
+  for (let i = 0; i < 1000; i++) if (allowAttempt('hammer', t)) through++;
+  assert.equal(through, 8);
+  assert.equal(allowAttempt('someone-else', t), true, 'another visitor can still sign in');
+  // A correct sign-in gives its own guesses back to the shared allowance.
+  resetAttempts();
+  for (let i = 0; i < 5; i++) allowAttempt('typo', t);
+  clearAttempts('typo');
+  let again = 0;
+  for (let i = 0; i < 400; i++) if (allowAttempt('other-' + i, t)) again++;
+  assert.equal(again, 300);
+  resetAttempts();
+});
+
+test('compression follows what the browser says it accepts', () => {
+  assert.equal(encodingFor('gzip, deflate, br'), 'br');
+  assert.equal(encodingFor('gzip, deflate'), 'gzip');
+  assert.equal(encodingFor('br;q=0, gzip'), 'gzip', 'q=0 means "not this one"');
+  assert.equal(encodingFor('br;q=0, gzip;q=0'), null);
+  assert.equal(encodingFor('*'), 'br');
+  assert.equal(encodingFor('identity'), null);
+  assert.equal(encodingFor(''), null);
+});
+
+test('requests that are not a path on this server get a plain refusal', async () => {
+  const http = (await import('node:http')).default;
+  const raw = (target) => new Promise((resolve, reject) => {
+    const req = http.request({ host: '127.0.0.1', port, path: target, method: 'GET', headers: { cookie } }, (res) => { res.resume(); res.on('end', () => resolve(res.statusCode)); });
+    req.on('error', reject);
+    req.end();
+  });
+  assert.equal(await raw('//'), 400);
+  assert.equal(await raw('//example.com/app.js'), 400);
+  assert.equal(await raw('http://example.com/'), 400);
+  assert.equal(await raw('/%E0%A4%A'), 400, 'a broken escape sequence');
+  assert.equal(await raw('/../package.json'), 404, 'nothing outside the public folder');
+  assert.equal(await raw('/..%2Fpackage.json'), 404, 'nor with the slash escaped');
+  assert.equal(await raw('/%2e%2e/%2e%2e/etc/passwd'), 404);
 });
 
 test('security headers and method limits', async () => {
@@ -68,6 +143,45 @@ test('every file the app shell needs is served', async () => {
     const code = await (await get(file)).text();
     for (const m of code.matchAll(/from '\.\/([\w-]+\.js)'/g)) assert.equal((await get('/' + m[1])).status, 200, `${file} imports ${m[1]}`);
   }
+});
+
+test('text is compressed when the browser asks, and an unchanged file is not sent twice', async () => {
+  const { gunzipSync, brotliDecompressSync } = await import('node:zlib');
+  const raw = (path, headers) => new Promise((resolve, reject) => {
+    // node:http, because fetch() decompresses silently and hides what was actually sent.
+    import('node:http').then(({ default: http }) => http.get(base + path, { headers: { cookie, ...headers } }, (res) => {
+      const chunks = [];
+      res.on('data', (c) => chunks.push(c));
+      res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks) }));
+    }).on('error', reject));
+  });
+  const plain = await raw('/styles.css', {});
+  assert.equal(plain.headers['content-encoding'], undefined);
+  assert.equal(plain.headers.vary, 'accept-encoding');
+
+  const gz = await raw('/styles.css', { 'accept-encoding': 'gzip' });
+  assert.equal(gz.headers['content-encoding'], 'gzip');
+  assert.ok(gz.body.length < plain.body.length / 2, 'the stylesheet shrinks by more than half');
+  assert.ok(gunzipSync(gz.body).equals(plain.body));
+
+  const notBr = await raw('/styles.css', { 'accept-encoding': 'br;q=0, gzip' });
+  assert.equal(notBr.headers['content-encoding'], 'gzip', 'a browser that rules brotli out is not sent brotli');
+  const gzAgain = await raw('/styles.css', { 'accept-encoding': 'gzip' });
+  assert.ok(gzAgain.body.equals(gz.body), 'the compressed copy is reused');
+
+  const br = await raw('/api/edition', { 'accept-encoding': 'gzip, deflate, br' });
+  assert.equal(br.headers['content-encoding'], 'br');
+  assert.ok(JSON.parse(brotliDecompressSync(br.body).toString()).front.length > 0);
+
+  // Small bodies and already-compressed media are left alone.
+  assert.equal((await raw('/api/topics', { 'accept-encoding': 'gzip' })).headers['content-encoding'], undefined);
+
+  // Revalidation: same tag back means "not modified" and no body.
+  assert.match(plain.headers.etag, /^"[\w-]{20}"$/);
+  const again = await raw('/styles.css', { 'if-none-match': plain.headers.etag });
+  assert.equal(again.status, 304);
+  assert.equal(again.body.length, 0);
+  assert.equal((await raw('/styles.css', { 'if-none-match': '"something-else"' })).status, 200);
 });
 
 test('one edition, four formats: Read, Listen/Watch and Scroll agree on the stories', async () => {
@@ -112,4 +226,25 @@ test('signing out ends the session', async () => {
   const out = await get('/logout');
   assert.equal(out.status, 302);
   assert.match(out.headers.get('set-cookie'), /Max-Age=0/);
+});
+
+test('a correct code refunds only the guesses counted in the current shared window', () => {
+  const minute = 60 * 1000, t = 1_900_000_000_000;
+  // Fill the shared allowance to one short of its ceiling, all in one window.
+  resetAttempts();
+  for (let i = 0; i < 299; i++) allowAttempt('filler-' + i, t);
+  assert.equal(allowAttempt('typo', t), true, 'the 300th guess gets through');
+  assert.equal(allowAttempt('late', t), false, 'the ceiling is reached');
+  clearAttempts('typo'); // signs in correctly in the same window: its one guess comes back out
+  assert.equal(allowAttempt('late', t), true);
+
+  // Now a guess counted near the end of one window, and a correct code after the shared window rolled over.
+  resetAttempts();
+  allowAttempt('opener', t);                        // opens shared window 1
+  for (let i = 0; i < 5; i++) allowAttempt('typo', t + 14 * minute); // five wrong codes late in window 1
+  for (let i = 0; i < 299; i++) allowAttempt('next-' + i, t + 16 * minute); // window 2 fills to one short
+  clearAttempts('typo');                            // still inside typo's own 15 minutes
+  assert.equal(allowAttempt('one-more', t + 16 * minute), true, 'the 300th guess of window 2');
+  assert.equal(allowAttempt('too-many', t + 16 * minute), false, 'window 1 guesses were not refunded into window 2');
+  resetAttempts();
 });

@@ -74,7 +74,8 @@ export function parseQuakes(geojson) {
   const d = typeof geojson === 'string' ? JSON.parse(geojson) : geojson;
   return (d.features || []).map((f) => {
     const p = f.properties || {}; const [lon, lat, depth] = f.geometry?.coordinates || [];
-    return { id: f.id, mag: Number(p.mag), place: String(p.place || '').slice(0, 120), t: Number(p.time), lat: Number(lat), lon: Number(lon), depth: Number(depth) || 0, url: /^https:\/\/earthquake\.usgs\.gov\//.test(p.url || '') ? p.url : DATA_SOURCES.usgs.page, tsunami: !!p.tsunami, alert: p.alert || null };
+    return { id: f.id, mag: p.mag == null ? NaN : Number(p.mag), // a quake with no magnitude yet is not a magnitude-zero quake
+       place: String(p.place || '').slice(0, 120), t: Number(p.time), lat: Number(lat), lon: Number(lon), depth: Number(depth) || 0, url: /^https:\/\/earthquake\.usgs\.gov\//.test(p.url || '') ? p.url : DATA_SOURCES.usgs.page, tsunami: !!p.tsunami, alert: p.alert || null };
   }).filter((q) => Number.isFinite(q.mag) && Number.isFinite(q.lat) && Number.isFinite(q.lon) && Number.isFinite(q.t))
     .sort((a, b) => b.mag - a.mag);
 }
@@ -211,16 +212,30 @@ const compass = (d) => ({ N: 'north', S: 'south', E: 'east', W: 'west', NE: 'nor
 // ---- the desk ----------------------------------------------------------------------------
 const state = { stories: [], updatedAt: 0, report: [], refreshing: null };
 const MIN_REFRESH_MS = 20 * 60 * 1000;
+// Yields are published every business day. Figures older than this are an outage, not today's data.
+const MAX_YIELD_AGE_MS = 10 * 24 * 3600 * 1000;
+// The first days of January, when this year's yield file may not exist yet.
+const ROLLOVER_DAYS = 10;
 
-export async function refreshData({ now = Date.now(), force = false, blocked = () => false } = {}) {
+export async function refreshData({ now = Date.now(), force = false, blocked = () => false, removed = () => false } = {}) {
   if (state.refreshing) return state.refreshing;
   if (!force && now - state.updatedAt < MIN_REFRESH_MS) return state.stories;
   state.refreshing = (async () => {
     const year = new Date(now).getUTCFullYear();
     const want = {
       treasury: !blocked(DATA_SOURCES.treasury.group) && (async () => {
-        let rows = parseTreasuryCsv(await get(DATA_SOURCES.treasury.url(year)));
-        if (rows.length < 30) { try { rows = [...parseTreasuryCsv(await get(DATA_SOURCES.treasury.url(year - 1))), ...rows]; } catch { /* early January: last year optional */ } }
+        const date = new Date(now);
+        const rollover = date.getUTCMonth() === 0 && date.getUTCDate() <= ROLLOVER_DAYS;
+        let rows = [];
+        let failure = null;
+        try { rows = parseTreasuryCsv(await get(DATA_SOURCES.treasury.url(year))); } catch (e) { failure = e; }
+        // Only at the turn of the year can this year's file be legitimately missing. Any other
+        // time a failed download is a failure: last year's figures must not stand in for today's.
+        if (failure && !rollover) throw failure;
+        // Early in the year the file is short: last year's rows fill out the chart behind it.
+        if (rows.length < 30) { try { rows = [...parseTreasuryCsv(await get(DATA_SOURCES.treasury.url(year - 1))), ...rows]; } catch (e) { failure ||= e; } }
+        if (!rows.length) throw failure || new Error('no rows');
+        if (now - rows.at(-1).t > MAX_YIELD_AGE_MS) throw new Error('the latest yields are out of date');
         return rows;
       })(),
       ecb: !blocked(DATA_SOURCES.ecb.group) && get(DATA_SOURCES.ecb.url()).then(parseEcbXml),
@@ -230,10 +245,15 @@ export async function refreshData({ now = Date.now(), force = false, blocked = (
     const keys = Object.keys(want);
     const settled = await Promise.allSettled(keys.map((k) => want[k] || Promise.reject(new Error('removed by an editor'))));
     const got = {};
+    // A publisher blocked while its download was in the air stays out: check again now.
+    const groupOfKey = { treasury: DATA_SOURCES.treasury.group, ecb: DATA_SOURCES.ecb.group, quakesAll: DATA_SOURCES.usgs.group, quakesSig: DATA_SOURCES.usgs.group };
+    keys.forEach((k, i) => { if (settled[i].status === 'fulfilled' && blocked(groupOfKey[k])) settled[i] = { status: 'rejected', reason: new Error('removed by an editor') }; });
     state.report = keys.map((k, i) => { const r = settled[i]; if (r.status === 'fulfilled') got[k] = r.value; return { id: 'data-' + k, ok: r.status === 'fulfilled', ...(r.status === 'fulfilled' ? { kept: r.value.length } : { error: String(r.reason?.message || r.reason) }) }; });
-    const stories = [marketsStory({ treasury: got.treasury, ecb: got.ecb }), quakesStory({ all: got.quakesAll, significant: got.quakesSig }, now)].filter(Boolean);
-    // If everything failed, keep the last good set rather than dropping the data briefing.
-    if (stories.length || !state.stories.length) state.stories = stories;
+    const stories = [marketsStory({ treasury: got.treasury, ecb: got.ecb }), quakesStory({ all: got.quakesAll, significant: got.quakesSig }, now)].filter(Boolean)
+      .filter((s) => !removed(s.id) && !groupsOf(s).some((g) => blocked(g))); // a data story an editor took down, or a blocked publisher's, stays down
+    // If everything failed, keep the last good set rather than dropping the data briefing,
+    // but never a story an editor removed or one built on a publisher that is now blocked.
+    state.stories = stories.length ? stories : state.stories.filter((s) => !removed(s.id) && !groupsOf(s).some((g) => blocked(g)));
     state.updatedAt = now;
     return state.stories;
   })().finally(() => { state.refreshing = null; });
@@ -241,6 +261,27 @@ export async function refreshData({ now = Date.now(), force = false, blocked = (
 }
 
 export const dataState = () => state;
+
+/** Take one data story out of the live set (an editor removed it). */
+export function dropDataStory(id) {
+  const before = state.stories.length;
+  state.stories = state.stories.filter((s) => s.id !== id);
+  if (state.stories.length !== before) state.updatedAt = Math.max(Date.now(), state.updatedAt + 1);
+  return before - state.stories.length;
+}
+
+/** The publishers whose figures a data story is built on. */
+const GROUP_OF = new Map(Object.values(DATA_SOURCES).map((d) => [d.name, d.group]));
+const groupsOf = (story) => [...new Set((story.citations || []).map((c) => GROUP_OF.get(c.source)).filter(Boolean))];
+
+/** Take out every data story that uses a publisher's figures (publisher-level removal). It is rebuilt without them at the next refresh. */
+export function dropDataGroup(group) {
+  if (![...GROUP_OF.values()].includes(group)) return 0;
+  const before = state.stories.length;
+  state.stories = state.stories.filter((s) => !groupsOf(s).includes(group));
+  if (state.stories.length !== before) state.updatedAt = Math.max(Date.now(), state.updatedAt + 1);
+  return before - state.stories.length;
+}
 /** Test helper. */
 export function setDataStories(stories) { state.stories = stories; state.updatedAt = Date.now(); }
 

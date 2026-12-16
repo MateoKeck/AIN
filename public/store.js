@@ -22,6 +22,44 @@ export const prefs = {
   },
 };
 
+// ---- Overlapping requests ---------------------------------------------------
+/**
+ * Keeps answers to overlapping requests for the same page in order.
+ *   start({ cleared })  a request goes out; returns its number. `cleared` says the page was
+ *                       emptied for it, so it has to end with an answer or a notice.
+ *   claim(n)            request n has an answer: may it draw? Yes, unless a request that started
+ *                       later has drawn already. So the latest answer wins whichever arrives
+ *                       first, and an earlier answer is still used while a later request is out,
+ *                       or when that one fails.
+ *   fail(n)             request n failed: what should the page do? Nothing (null) while it
+ *                       shows an edition or another request is still out that could fill it
+ *                       (one that started after the edition last drawn; an older one would be
+ *                       dropped when it answers).
+ *                       Otherwise 'restore' when an edition was drawn before the page was
+ *                       cleared (put it back and say the update failed), or 'notice' when there
+ *                       has never been one. A failure never replaces an edition for good, and
+ *                       never hides one that is still on its way.
+ */
+export function requestOrder() {
+  let started = 0;
+  let drawn = 0;
+  let empty = false;
+  const out = new Set();
+  return {
+    start({ cleared = false } = {}) { if (cleared) empty = true; out.add(++started); return started; },
+    claim(n) { out.delete(n); if (n < drawn) return false; drawn = n; empty = false; return true; },
+    fail(n) {
+      out.delete(n);
+      // A request that started before the edition last drawn can no longer claim the page, so it
+      // is not something to wait for.
+      if (!empty || [...out].some((m) => m > drawn)) return null;
+      if (!drawn) return 'notice';
+      empty = false; // the earlier edition goes back on the page
+      return 'restore';
+    },
+  };
+}
+
 // ---- Story-level consumption across formats ---------------------------------
 const WEEK = 7 * 24 * 3600 * 1000;
 const SEEN_LABELS = { read: 'You read this', watch: 'You watched this', listen: 'You heard this', scroll: 'Seen in Scroll' };

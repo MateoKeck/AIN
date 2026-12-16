@@ -57,6 +57,10 @@ process.once('exit', () => { if (timer) flush(); }); // only write if something 
 
 const bump = (obj, key, fields) => { const o = (obj[key] ||= {}); for (const [f, v] of Object.entries(fields)) o[f] = (o[f] || 0) + v; };
 
+const MAX_USERS_PER_DAY = 20000;
+/** Characters sent to a paid voice today, as recorded on disk (survives restarts). */
+export const billedCharsToday = () => Object.values(today().tts).reduce((sum, t) => sum + (t.chars || 0), 0);
+
 // ---- recording ----------------------------------------------------------------
 export const meter = {
   llm({ purpose = 'other', inputTokens = 0, outputTokens = 0 }) { bump(today().llm, purpose, { calls: 1, inputTokens, outputTokens }); touch(); },
@@ -68,7 +72,8 @@ export const meter = {
     const d = today();
     d.editions++;
     d.impressions += stories;
-    if (uid) { const h = crypto.createHash('sha256').update(String(uid)).digest('hex').slice(0, 12); if (!d.users.includes(h)) d.users.push(h); }
+    // The device id is an unsigned cookie, so the list is capped: made-up ids cannot grow it (or the file) without limit.
+    if (uid) { const h = crypto.createHash('sha256').update(String(uid)).digest('hex').slice(0, 12); if (d.users.length < MAX_USERS_PER_DAY && !d.users.includes(h)) d.users.push(h); }
     touch();
   },
 };

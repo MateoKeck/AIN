@@ -39,9 +39,10 @@ export function parseProfile(params) {
   let topics = [...new Set((params.get('topics') || '').split(','))].filter((t) => valid.has(t));
   if (!topics.length) topics = ACTIVE_TOPICS.slice(0, 3).map((t) => t.id);
   const interests = [...new Set((params.get('interests') || '').split(',').map((s) => s.trim().toLowerCase().replace(/[^\p{L}\p{N} '&-]/gu, '')).filter((s) => s.length >= 3 && s.length <= 40))].slice(0, 12);
-  const general = GENERAL[params.get('general')] ? params.get('general') : 'balanced';
+  // Object.hasOwn, not a plain lookup: "constructor" and "toString" exist on every object.
+  const general = Object.hasOwn(GENERAL, params.get('general') || '') ? params.get('general') : 'balanced';
   const visual = VISUAL_PREFS.includes(params.get('visual')) ? params.get('visual') : 'balanced';
-  const length = BRIEFING[params.get('length')] ? params.get('length') : 'standard';
+  const length = Object.hasOwn(BRIEFING, params.get('length') || '') ? params.get('length') : 'standard';
   const skip = [...new Set((params.get('skip') || '').split(',').filter((id) => STORY_ID.test(id)))].slice(0, 80).sort();
   const tz = (params.get('tz') || '').slice(0, 64);
   const data = params.get('data') !== '0'; // the daily data briefing (markets, earthquakes); on unless switched off
@@ -50,9 +51,12 @@ export function parseProfile(params) {
 
 /** uid: anonymous device id, used only to count active readers for cost reporting. */
 export async function editionFor(profile, { uid } = {}) {
-  if (!getState().lastAttemptAt) await refresh();
+  // Nothing to show yet: wait for the first refresh, including one that is already under way
+  // (otherwise everyone who arrives during start-up is told the sources could not be reached).
+  const s0 = getState();
+  if (!s0.updatedAt && (!s0.lastAttemptAt || s0.refreshing)) await refresh();
   const s = getState();
-  const key = `e:${s.updatedAt}:${dataState().updatedAt}:${s.stale}:${profile.topics.join(',')}:${profile.interests.join(',')}:${profile.general}:${profile.data}`;
+  const key = `e:${s.updatedAt}:${s.rev}:${dataState().updatedAt}:${s.stale}:${profile.topics.join(',')}:${profile.interests.join(',')}:${profile.general}:${profile.data}`;
   const edition = await memo('edition', key, () => buildEdition(
     select(s.assessed, { topics: profile.topics, interests: profile.interests, frontPage: GENERAL[profile.general] }),
     { id: crypto.createHash('sha256').update(key).digest('hex').slice(0, 16), generatedAt: s.updatedAt || Date.now(), stale: s.stale, notice: s.assessed.length ? null : emptyReason(), topics: profile.topics, interests: profile.interests,

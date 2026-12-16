@@ -1,25 +1,29 @@
 import './env.js';
 import http from 'node:http';
-import { readFile } from 'node:fs/promises';
+import crypto from 'node:crypto';
+import { gzip, brotliCompress, constants as ZLIB } from 'node:zlib';
+import { promisify } from 'node:util';
+import { readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ACTIVE_TOPICS, ACTIVE_SOURCES, SOURCES } from './sources.js';
-import { refresh, getState } from './pipeline.js';
+import { refresh, getState, takeDownStory, recluster } from './pipeline.js';
 import { parseProfile, editionFor, rundownFor, feedFor } from './editions.js';
 import { audioFor, ttsUsage, AUDIO_MIME, episodeFor } from './tts.js';
 import { llmEnabled } from './llm.js';
 import { authRequired, checkCode, sessionCookie, clearCookie, validSession, allowAttempt, clearAttempts, adminEnabled, validAdmin, deviceId, deviceCookie } from './auth.js';
 import { dropPublisher } from './pipeline.js';
 import { invalidateEditions } from './editions.js';
-import { correctStory, removeStory, removePublisher, unblockPublisher, libraryStats, listStories } from './library.js';
+import { correctStory, restoreStory, removedStories, removePublisher, unblockPublisher, libraryStats, listStories } from './library.js';
 import { meter, report as costReport } from './meter.js';
 import { BRAND } from './brand.js';
-import { imageFor } from './images.js';
-import { dataState, DATA_SOURCES } from './datadesk.js';
+import { imageFor, dropImagesOf } from './images.js';
+import { dataState, dropDataGroup, DATA_SOURCES } from './datadesk.js';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'public');
 const PORT = Number(process.env.PORT || 3000);
 // Private by default: with no ACCESS_CODE the app is reachable from this computer only.
+const SHUTDOWN_GRACE_MS = 8000;
 const HOST = process.env.HOST || (authRequired() ? '0.0.0.0' : '127.0.0.1');
 const REFRESH_MS = 30 * 60 * 1000;
 const MANUAL_REFRESH_MIN_MS = 60 * 1000;
@@ -32,15 +36,85 @@ const SECURITY = {
   'content-security-policy': "default-src 'self'; img-src 'self' data:; media-src 'self' blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
 };
 // Reachable without signing in: only what the sign-in page itself needs.
-const PUBLIC_PATHS = new Set(['/login', '/login.js', '/styles.css', '/icon.svg', '/manifest.webmanifest', '/api/login']);
+const PUBLIC_PATHS = new Set(['/login', '/login.js', '/styles.css', '/icon.svg', '/icon-180.png', '/icon-192.png', '/icon-512.png', '/manifest.webmanifest', '/api/login']);
 
-function send(req, res, code, headers, body) {
-  res.writeHead(code, { ...SECURITY, ...headers });
-  if (req.method !== 'HEAD' && body) meter.bytes(TYPE_KIND(String(headers['content-type'] || '')), Buffer.byteLength(body));
-  res.end(req.method === 'HEAD' ? undefined : body);
+// Text compresses to roughly a fifth of its size, which matters on a phone connection. Audio and
+// images are already compressed, and ranged responses must keep their exact bytes.
+const COMPRESSIBLE = /^(text\/|application\/(json|javascript|manifest\+json)|image\/svg\+xml)/;
+const MIN_COMPRESS_BYTES = 1024;
+const brotli = promisify(brotliCompress);
+const gz = promisify(gzip);
+const ENCODERS = {
+  br: (body, quality = 4) => brotli(body, { params: { [ZLIB.BROTLI_PARAM_QUALITY]: quality } }),
+  gzip: (body) => gz(body, { level: 6 }),
+};
+
+/** The best encoding this client accepts ("br;q=0" means NOT brotli), or null for none. */
+export function encodingFor(acceptEncoding = '') {
+  const q = new Map();
+  for (const part of String(acceptEncoding).toLowerCase().split(',')) {
+    const [name, ...params] = part.split(';').map((x) => x.trim());
+    if (!name) continue;
+    const weight = params.map((x) => /^q=(\d(?:\.\d{1,3})?)$/.exec(x)).find(Boolean);
+    q.set(name, weight ? Number(weight[1]) : 1);
+  }
+  const ok = (name) => (q.has(name) ? q.get(name) > 0 : (q.get('*') || 0) > 0);
+  return ok('br') ? 'br' : ok('gzip') ? 'gzip' : null;
+}
+
+/**
+ * `kept` is where a compressed copy may be remembered (a static file's cache entry), so a file is
+ * compressed once, not once per request. Compression runs off the main thread either way.
+ */
+async function compress(req, headers, body, kept) {
+  if (!body || headers['content-encoding'] || headers['content-range']) return body;
+  if (!COMPRESSIBLE.test(String(headers['content-type'] || '')) || Buffer.byteLength(body) < MIN_COMPRESS_BYTES) return body;
+  headers.vary = 'accept-encoding';
+  const enc = encodingFor(req.headers['accept-encoding']);
+  if (!enc) return body;
+  headers['content-encoding'] = enc;
+  if (!kept) return ENCODERS[enc](body);
+  if (!kept[enc]) {
+    kept[enc] = ENCODERS[enc](body, 9); // a promise, shared by everyone who asks meanwhile
+    kept[enc].catch(() => { delete kept[enc]; }); // a failure is not remembered: the next request tries again
+  }
+  return kept[enc];
+}
+
+/** Never rejects: a response that cannot be written is logged and closed, so no caller needs to await it. */
+async function send(req, res, code, headers, body, kept) {
+  try {
+    const out = { ...headers };
+    const payload = await compress(req, out, body, kept);
+    if (res.destroyed || res.headersSent) return;
+    res.writeHead(code, { ...SECURITY, ...out });
+    if (req.method !== 'HEAD' && payload) meter.bytes(TYPE_KIND(String(out['content-type'] || '')), Buffer.byteLength(payload));
+    res.end(req.method === 'HEAD' ? undefined : payload);
+  } catch (e) {
+    console.error(e);
+    if (!res.headersSent) res.writeHead(500, SECURITY);
+    res.end();
+  }
 }
 const json = (req, res, code, body, headers = {}) => send(req, res, code, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', ...headers }, JSON.stringify(body));
-const clientIp = (req) => String(req.headers['x-forwarded-for'] || '').split(',')[0].trim() || req.socket.remoteAddress || 'unknown';
+// Who is asking, for the sign-in limiter. A client can put anything in X-Forwarded-For, so it is
+// believed only when TRUST_PROXY says a proxy of ours wrote it, and then only the LAST entry (the
+// one our proxy added). An IPv6 address counts as its /64: one subscriber holds a whole /64.
+const TRUST_PROXY = /^(1|true|yes)$/i.test(process.env.TRUST_PROXY || '');
+export function clientIp(req, trustProxy = TRUST_PROXY) {
+  const forwarded = trustProxy ? String(req.headers['x-forwarded-for'] || '').split(',').map((x) => x.trim()).filter(Boolean).at(-1) : '';
+  let ip = forwarded || req.socket.remoteAddress || 'unknown';
+  ip = ip.replace(/^::ffff:(?=\d+\.\d+\.\d+\.\d+$)/i, '').replace(/%.*$/, ''); // IPv4 written as IPv6; interface suffix
+  return ip.includes(':') ? prefix64(ip) : ip;
+}
+/** The first 64 bits of an IPv6 address, written one way however the address was abbreviated. */
+function prefix64(ip) {
+  const [head, tail] = ip.toLowerCase().split('::');
+  const left = head ? head.split(':') : [];
+  const right = tail ? tail.split(':') : [];
+  const groups = tail === undefined ? left : [...left, ...Array(Math.max(0, 8 - left.length - right.length)).fill('0'), ...right];
+  return groups.slice(0, 4).map((g) => g.replace(/^0+(?=.)/, '')).join(':') + '::/64';
+}
 
 function readBody(req, max = 2048) {
   return new Promise((resolve, reject) => {
@@ -114,9 +188,12 @@ async function handleApi(req, url, res) {
       const ep = await episodeFor(rundown.segments);
       if (!ep) return json(req, res, 404, { error: 'No server voice is configured, so there is no episode file. The app narrates with your device’s voice instead.' });
       if (url.searchParams.get('meta') === '1') return json(req, res, 200, { seconds: ep.seconds, chapters: ep.chapters, bytes: ep.buf.length, type: ep.mime });
-      const name = `${BRAND.name.toLowerCase()}-briefing-${new Date(rundown.generatedAt).toISOString().slice(0, 10)}.${ep.ext}`;
+      // Header values are Latin-1 only: a name in another script falls back to a plain word.
+      const slug = BRAND.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'daily';
+      const name = `${slug}-briefing-${new Date(rundown.generatedAt).toISOString().slice(0, 10)}.${ep.ext}`;
       return sendAudio(req, res, ep.buf, ep.mime, { 'content-disposition': `${url.searchParams.get('download') === '1' ? 'attachment' : 'inline'}; filename="${name}"`, 'cache-control': 'private, max-age=3600' });
     } catch (e) {
+      if (e.code !== 'BUDGET') console.warn(`[episode] could not build the episode file: ${e.message}`);
       return json(req, res, 503, { error: e.code === 'BUDGET' ? 'daily voice budget reached' : 'voice service unavailable' });
     }
   }
@@ -139,19 +216,41 @@ async function handleAdmin(req, url, res) {
   if (!validAdmin(req.headers['x-admin-token'])) return json(req, res, 403, { error: 'admin token required' });
   const p = url.pathname;
   if (req.method === 'GET' && p === '/api/admin/costs') return json(req, res, 200, costReport({ window: Number(url.searchParams.get('days')) || 30 }));
-  if (req.method === 'GET' && p === '/api/admin/library') return json(req, res, 200, { stats: libraryStats(), stories: listStories().slice(0, 200) });
+  if (req.method === 'GET' && p === '/api/admin/library') return json(req, res, 200, { stats: libraryStats(), stories: listStories().slice(0, 200), removed: removedStories() });
   if (req.method !== 'POST') return json(req, res, 405, { error: 'method not allowed' });
   let body = {};
   try { body = JSON.parse(await readBody(req, 16384) || '{}'); } catch { return json(req, res, 400, { error: 'bad request' }); }
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return json(req, res, 400, { error: 'bad request' }); // "null" and "[]" are valid JSON
   let result;
   if (p === '/api/admin/correct') result = correctStory(String(body.id || ''), body) ? { ok: true } : null;
-  else if (p === '/api/admin/remove-story') result = removeStory(String(body.id || '')) ? { ok: true } : null;
-  else if (p === '/api/admin/remove-publisher') { result = removePublisher(String(body.group || '')); dropPublisher(); }
+  else if (p === '/api/admin/remove-story') result = takeDownStory(String(body.id || '')) ? { ok: true } : null;
+  else if (p === '/api/admin/restore-story') { result = restoreStory(String(body.id || '')) ? { ok: true } : null; if (result) recluster(); }
+  else if (p === '/api/admin/remove-publisher') {
+    const group = String(body.group || '');
+    result = removePublisher(group);
+    dropPublisher();                          // its reports leave the live story set
+    result.dataStoriesRemoved = dropDataGroup(group); // and any data story built on its figures
+    result.imagesRemoved = dropImagesOf(group);       // and its pictures
+  }
   else if (p === '/api/admin/unblock-publisher') { unblockPublisher(String(body.group || '')); result = { ok: true }; }
   else return json(req, res, 404, { error: 'not found' });
   if (!result) return json(req, res, 404, { error: 'no such story' });
   invalidateEditions(); // readers get the corrected / reduced library on their next request
   return json(req, res, 200, result);
+}
+
+// Static files are small and few: each is read, hashed and compressed once, then served from
+// memory until the file on disk changes (checked by size and modified time on every request).
+const files = new Map(); // path -> { mtimeMs, size, data, etag, kept: { br, gzip } }
+async function fileFor(file) {
+  const st = await stat(file);
+  if (!st.isFile()) throw new Error('not a file');
+  const hit = files.get(file);
+  if (hit && hit.mtimeMs === st.mtimeMs && hit.size === st.size) return hit;
+  const data = await readFile(file);
+  const entry = { mtimeMs: st.mtimeMs, size: st.size, data, etag: `"${crypto.createHash('sha1').update(data).digest('base64url').slice(0, 20)}"`, kept: {} };
+  files.set(file, entry);
+  return entry;
 }
 
 async function serveStatic(req, url, res) {
@@ -162,20 +261,24 @@ async function serveStatic(req, url, res) {
   const file = path.join(ROOT, path.normalize(p));
   if (!file.startsWith(ROOT + path.sep)) return send(req, res, 403, {}, 'Forbidden');
   try {
-    const data = await readFile(file);
+    const { data, etag, kept } = await fileFor(file);
     // no-cache = always revalidate, so UI updates reach installed apps immediately.
-    const headers = { 'content-type': MIME[path.extname(file)] || 'application/octet-stream', 'cache-control': 'no-cache' };
+    // The tag lets a revalidation come back as an empty "not modified" instead of the whole file.
+    const headers = { 'content-type': MIME[path.extname(file)] || 'application/octet-stream', 'cache-control': 'no-cache', etag };
     // An anonymous device id, used only to count active readers for cost-per-user reporting.
     if (p === '/index.html' && !deviceId(req.headers.cookie)) headers['set-cookie'] = deviceCookie(req.headers['x-forwarded-proto'] === 'https');
-    send(req, res, 200, headers, data);
+    if (!headers['set-cookie'] && String(req.headers['if-none-match'] || '').split(/\s*,\s*/).includes(etag)) return send(req, res, 304, { 'cache-control': 'no-cache', etag }, '');
+    return await send(req, res, 200, headers, data, kept);
   } catch {
-    send(req, res, 404, { 'content-type': 'text/plain' }, 'Not found');
+    return send(req, res, 404, { 'content-type': 'text/plain' }, 'Not found');
   }
 }
 
 export const server = http.createServer(async (req, res) => {
   try {
-    const url = new URL(req.url, 'http://localhost');
+    let url;
+    try { url = new URL(req.url, 'http://localhost'); } catch { return await send(req, res, 400, { 'content-type': 'text/plain' }, 'Bad request'); } // e.g. "//"
+    if (url.host !== 'localhost') return await send(req, res, 400, { 'content-type': 'text/plain' }, 'Bad request'); // "//other.host/…" is not a path on this server
     const p = url.pathname;
     if (req.method === 'POST' && p === '/api/login') return await login(req, res);
     if (p.startsWith('/api/admin/')) return await handleAdmin(req, url, res);
@@ -211,5 +314,15 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
       if (failed.length) console.warn(`Feeds that failed: ${failed.map((f) => f.id).join(', ')} (run "npm run check-feeds" for details)`);
     }).catch(console.error);
     setInterval(() => refresh().catch(console.error), REFRESH_MS).unref();
+  });
+  // Stopping the server (a deploy, Ctrl-C, `docker stop`) must not lose the last few seconds of the
+  // library, the usage figures or audio timings: exiting normally lets each module write its file.
+  // Requests in progress (an episode being built, a page being compressed) get a few seconds to
+  // finish; `docker stop` allows ten before it kills the process.
+  for (const sig of ['SIGTERM', 'SIGINT']) process.once(sig, () => {
+    const exit = () => process.exit(0);
+    server.close(exit);
+    server.closeIdleConnections?.(); // kept-alive connections with nothing in flight would hold close() open
+    setTimeout(exit, SHUTDOWN_GRACE_MS).unref();
   });
 }

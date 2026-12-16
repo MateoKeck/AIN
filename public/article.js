@@ -1,6 +1,6 @@
 // One story in full: the article page every format opens ("Full story").
 // The story's sources and "Why this story?" are always at the bottom, in plain language.
-import { $, h, fill, pct, ago, statusOf, saveButton, seenTag, extLink, icon } from './dom.js';
+import { $, h, fill, pct, ago, statusOf, saveButton, seenTag, extLink, icon, holdBehind } from './dom.js';
 import { seen } from './store.js';
 import { visualEl } from './visuals.js';
 
@@ -96,6 +96,7 @@ export function createReader(ctx) {
     render(story);
     root.hidden = false;
     document.body.classList.add('reading');
+    holdBehind(true);
     root.scrollTop = 0;
     if (push && history.state?.reader !== story.id) history.pushState({ reader: story.id }, '');
     $('readerBack').focus({ preventScroll: true });
@@ -109,13 +110,20 @@ export function createReader(ctx) {
     clearTimeout(readTimer);
     root.hidden = true;
     document.body.classList.remove('reading');
+    holdBehind(false);
     current = null;
     if (pop && history.state?.reader) history.back();
     lastFocus?.focus?.({ preventScroll: true });
   }
 
   $('readerBack').addEventListener('click', () => close());
-  window.addEventListener('popstate', (e) => { if (!e.state?.reader) close({ pop: false }); });
+  // Back leaves the reader; Forward returns to its history entry, so the story is shown again
+  // (without adding another entry). A story that has left the edition just stays closed.
+  window.addEventListener('popstate', (e) => {
+    const story = e.state?.reader ? ctx.story(e.state.reader) : null;
+    if (story?.citations) open(story, { push: false });
+    else close({ pop: false });
+  });
   window.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !root.hidden && !document.querySelector('dialog[open]')) close(); });
 
   return { open, close, get current() { return current; }, isOpen: () => !root.hidden };

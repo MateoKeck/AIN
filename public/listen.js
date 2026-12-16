@@ -38,7 +38,8 @@ export function createListen(root, ctx) {
     rundown.segments.forEach((seg, i) => {
       if (seg.kind === 'bridge') { chapters.append(h('li', { class: 'ch-group' }, seg.title)); rows[i] = null; return; }
       const story = seg.storyId && ctx.story(seg.storyId);
-      const title = story ? story.headline : seg.kind === 'intro' ? 'Introduction' : 'Sign-off';
+      // A story the paper on screen does not hold (the episode is a moment newer) still gets its own name.
+      const title = story ? story.headline : seg.kind === 'intro' ? 'Introduction' : seg.kind === 'story' ? seg.title || 'Story' : seg.title || 'Sign-off';
       const row = h('li', { class: 'chapter' },
         h('button', { type: 'button', class: 'ch-main', onclick: () => player.seek(i, { play: true }) },
           h('span', { class: 'ch-title' }, title),
@@ -90,6 +91,7 @@ export function createListen(root, ctx) {
     if (!ui) return;
     setIcon(ui.playBtn, player.playing ? 'pause' : 'play', player.playing ? 'Pause' : player.ended ? 'Play again' : 'Play');
     ui.speedBtn.textContent = `${player.rate}×`;
+    ui.speedBtn.setAttribute('aria-label', `Playback speed: ${player.rate} times. Press to change.`);
     ui.state.textContent = player.playing && player.waiting ? 'Preparing narration…' : player.ended ? 'You’re up to date. That’s today’s edition.' : '';
   }
   function paintProgress() {

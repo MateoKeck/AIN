@@ -3,12 +3,17 @@
 import crypto from 'node:crypto';
 
 const CODE = process.env.ACCESS_CODE || '';
-const SECRET = crypto.createHash('sha256').update('daily-edition-session|' + (process.env.SESSION_SECRET || CODE)).digest();
+// Sessions are signed with a key made from BOTH the session secret and the access code, so changing
+// either one signs everyone out: rotating the code is how access is withdrawn.
+const SECRET = crypto.createHash('sha256').update(`daily-edition-session|${process.env.SESSION_SECRET || ''}|${CODE}`).digest();
 const COOKIE = 'de_session';
 const MAX_AGE_S = 30 * 24 * 3600;
 const MAX_ATTEMPTS = 8;
 const WINDOW_MS = 15 * 60 * 1000;
-const attempts = new Map(); // ip -> { count, resetAt }
+const MAX_TRACKED = 5000;   // addresses remembered at once
+const MAX_GLOBAL = 300;     // wrong guesses from everyone together, per window (a botnet cannot out-wait the per-address limit)
+const attempts = new Map(); // address -> { count, resetAt }
+let everyone = { count: 0, resetAt: 0 };
 
 export const authRequired = () => CODE.length > 0;
 
@@ -38,13 +43,35 @@ export function validSession(cookieHeader = '', now = Date.now()) {
 
 /** Returns false once an address has made too many wrong guesses in the window. */
 export function allowAttempt(ip, now = Date.now()) {
+  if (everyone.resetAt < now) everyone = { count: 0, resetAt: now + WINDOW_MS };
   const a = attempts.get(ip);
-  if (!a || a.resetAt < now) { attempts.set(ip, { count: 1, resetAt: now + WINDOW_MS }); return true; }
-  a.count++;
-  if (attempts.size > 5000) for (const [k, v] of attempts) if (v.resetAt < now) attempts.delete(k);
-  return a.count <= MAX_ATTEMPTS;
+  // An address that is already locked out is refused here and adds nothing to the shared count,
+  // so one address hammering the form cannot use up everyone else's allowance.
+  if (a && a.resetAt >= now && a.count >= MAX_ATTEMPTS) { a.count++; return false; }
+  if (everyone.count >= MAX_GLOBAL) return false;
+  everyone.count++;
+  if (a && a.resetAt >= now) { a.count++; a.counted = a.window === everyone.resetAt ? a.counted + 1 : 1; a.window = everyone.resetAt; return true; }
+  if (attempts.size >= MAX_TRACKED) {
+    // Forget windows that have ended; if that is not enough, forget the oldest. The table never grows past its cap.
+    for (const [k, v] of attempts) if (v.resetAt < now) attempts.delete(k);
+    for (const k of attempts.keys()) { if (attempts.size < MAX_TRACKED) break; attempts.delete(k); }
+  }
+  attempts.set(ip, { count: 1, resetAt: now + WINDOW_MS, window: everyone.resetAt, counted: 1 });
+  return true;
 }
-export const clearAttempts = (ip) => attempts.delete(ip);
+/**
+ * A correct code gives that address a clean slate, and takes back out of the shared count the
+ * guesses it added to the CURRENT shared window. Guesses counted in a window that has since
+ * rolled over are not refunded: they are no longer in the count.
+ */
+export function clearAttempts(ip) {
+  const a = attempts.get(ip);
+  if (a && a.window === everyone.resetAt) everyone.count = Math.max(0, everyone.count - a.counted);
+  attempts.delete(ip);
+}
+/** Test helper. */
+export function resetAttempts() { attempts.clear(); everyone = { count: 0, resetAt: 0 }; }
+export const trackedAddresses = () => attempts.size;
 
 // ---- admin (editorial + cost controls) ------------------------------------------------
 const ADMIN = process.env.ADMIN_TOKEN || '';

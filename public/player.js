@@ -4,6 +4,11 @@
 //          device's built-in voice, and falls back again to silent captions-only timing.
 // Player - plays a whole rundown (the podcast episode / the broadcast) segment by segment.
 
+// The browser has ONE speech queue, shared by every Voice (the episode player and Scroll's clips).
+// Whoever spoke last owns it; a voice only cancels speech that is its own, and one that had the
+// queue taken from it stops cleanly and speaks again from where it was when resumed.
+let speechOwner = null;
+
 export class Voice {
   constructor(cb = {}) {
     this.cb = cb;
@@ -29,7 +34,7 @@ export class Voice {
 
   start(seg, { muted = this.muted } = {}) {
     this.stop();
-    Object.assign(this, { seg, muted, paused: false, fraction: 0, elapsed: 0 });
+    Object.assign(this, { seg, muted, paused: false, fraction: 0, elapsed: 0, heard: 0 });
     const token = this.token;
     if (seg.audioUrl) {
       this.mode = 'audio';
@@ -46,17 +51,7 @@ export class Voice {
   #fallback(token) {
     if (token !== this.token || this.mode === 'speech' || this.mode === 'silent') return;
     this.audio.pause();
-    const synth = window.speechSynthesis;
-    if (synth && window.SpeechSynthesisUtterance && !this.muted) {
-      this.mode = 'speech';
-      const u = new SpeechSynthesisUtterance(this.seg.text);
-      u.rate = this.rate;
-      u.onboundary = (e) => { if (token === this.token) this.#set(Math.max(this.fraction, e.charIndex / this.seg.text.length)); };
-      u.onend = () => { if (token === this.token && this.mode === 'speech') this.#done(); };
-      u.onerror = (e) => { if (token === this.token && this.mode === 'speech' && e.error !== 'interrupted' && e.error !== 'canceled') this.mode = 'silent'; };
-      synth.cancel();
-      synth.speak(u);
-    } else this.mode = 'silent';
+    if (!this.muted && this.#speak(0)) this.mode = 'speech'; else this.mode = 'silent';
     this.cb.onWaiting?.(false);
     clearInterval(this.timer);
     this.timer = setInterval(() => {
@@ -69,18 +64,74 @@ export class Voice {
     }, 200);
   }
 
+  /** Speak the segment with the device voice from character `from`. False if there is no device voice. */
+  #speak(from) {
+    const synth = window.speechSynthesis;
+    if (!synth || !window.SpeechSynthesisUtterance || !this.seg) return false;
+    const token = this.token;
+    const text = this.seg.text;
+    const u = new SpeechSynthesisUtterance(text.slice(from));
+    u.rate = this.rate;
+    u.onboundary = (e) => {
+      if (token !== this.token || this.utterance !== u) return;
+      this.heard = Math.max(this.heard, from + e.charIndex);
+      this.#set(Math.max(this.fraction, (from + e.charIndex) / text.length));
+    };
+    u.onend = () => { if (token === this.token && this.utterance === u && this.mode === 'speech') this.#done(); };
+    u.onerror = (e) => { if (token === this.token && this.utterance === u && this.mode === 'speech' && e.error !== 'interrupted' && e.error !== 'canceled') this.mode = 'silent'; };
+    if (speechOwner && speechOwner !== this) speechOwner.#interrupted();
+    synth.cancel();
+    // cancel() and speak() both leave the queue paused if another voice paused it, and the new
+    // utterance would then sit there unspoken while this voice reports that it is playing.
+    synth.resume();
+    speechOwner = this;
+    this.utterance = u;
+    this.cut = false;
+    this.heard = Math.max(this.heard, from);
+    synth.speak(u);
+    return true;
+  }
+
+  /** Another voice took the speech queue: stop where we are, and tell the owner so it can show "paused". */
+  #interrupted() {
+    if (this.mode !== 'speech') return;
+    this.utterance = null; // its end/error events no longer count
+    this.cut = true;
+    if (!this.paused) { this.paused = true; this.cb.onInterrupted?.(); }
+  }
+
+  /**
+   * Where to pick speech up again: the start of the sentence the listener was in.
+   * `spoken` asks for the last position the device's voice confirmed, so nothing unheard is
+   * skipped when it speaks more slowly than the estimate. A voice that never reports where it is
+   * has confirmed nothing past the start of its last utterance, so that is where it resumes:
+   * repeating is better than skipping. The time estimate is only for captions that ran without sound.
+   */
+  #resumeChar({ spoken = false } = {}) {
+    const text = this.seg?.text || '';
+    const at = spoken ? Math.min(this.heard, text.length) : Math.floor(this.fraction * text.length);
+    const before = text.slice(0, at);
+    const cut = Math.max(before.lastIndexOf('. '), before.lastIndexOf('? '), before.lastIndexOf('! '));
+    return cut < 0 ? 0 : cut + 2;
+  }
+
   pause() {
     if (!this.active || this.paused) return;
     this.paused = true;
     if (this.mode === 'audio') this.audio.pause();
-    if (this.mode === 'speech') window.speechSynthesis.pause();
+    if (this.mode === 'speech' && speechOwner === this) window.speechSynthesis.pause();
   }
 
   resume() {
     if (!this.active || !this.paused) return;
     this.paused = false;
     if (this.mode === 'audio') this.audio.play().catch(() => {});
-    if (this.mode === 'speech') window.speechSynthesis.resume();
+    if (this.mode === 'speech') {
+      const synth = window.speechSynthesis;
+      // Still ours and merely paused: carry on. Otherwise the queue was taken or emptied: speak again.
+      if (speechOwner === this && !this.cut && synth.speaking) synth.resume();
+      else if (!this.#speak(this.#resumeChar({ spoken: true }))) this.mode = 'silent';
+    }
   }
 
   /** Playback speed. Applies at once to an audio file; a device voice picks it up on the next segment. */
@@ -93,14 +144,24 @@ export class Voice {
   setMuted(muted) {
     this.muted = muted;
     this.audio.muted = muted;
-    if (muted && this.mode === 'speech') { window.speechSynthesis.cancel(); this.mode = 'silent'; } // keep captions running
+    if (muted && this.mode === 'speech') { // keep captions running
+      if (speechOwner === this) { window.speechSynthesis.cancel(); speechOwner = null; }
+      this.utterance = null;
+      this.mode = 'silent';
+    } else if (!muted && this.mode === 'silent' && this.seg && !this.paused) {
+      // Unmuting a clip that has only a device voice: start speaking from the current sentence.
+      const from = this.#resumeChar();
+      this.elapsed = (from / Math.max(1, this.seg.text.length)) * this.seg.seconds;
+      if (this.#speak(from)) this.mode = 'speech';
+    }
   }
 
   stop() {
     this.token++;
     clearInterval(this.timer);
     this.audio.pause();
-    if (this.mode === 'speech') window.speechSynthesis?.cancel();
+    if (this.mode === 'speech' && speechOwner === this) { window.speechSynthesis?.cancel(); speechOwner = null; }
+    this.utterance = null;
     this.mode = 'idle';
     this.seg = null;
   }
@@ -116,6 +177,7 @@ export class Player extends EventTarget {
     this.voice = new Voice({
       onProgress: (f) => { this.fraction = f; this.#emit('progress'); },
       onWaiting: (w) => { this.waiting = w; this.#emit('state'); },
+      onInterrupted: () => { this.playing = false; this.#emit('state'); }, // a Scroll clip took the device voice
       onEnd: (seg) => { if (seg?.storyId) this.#emit('storydone', { storyId: seg.storyId }); this.#advance(); },
     });
   }

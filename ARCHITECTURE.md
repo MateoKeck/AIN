@@ -49,7 +49,7 @@ field by field: a source is fetched only if it is authorized; its article text i
 `fullText` is true; its images are kept only if `images` names a credit and a licence. Sources can
 also be narrowed to the parts of a feed that are news (`include`, `exclude`, `only`), capped
 (`maxItems`), and labelled as analysis (`form`). The licence table in `docs/SOURCES.md` is generated
-from the same records, and CI fails if it is out of date.
+from the same records, and `npm test` fails if it is out of date (the CI workflow runs the same check).
 
 Images never load from a third party in the reader's browser. `src/images.js` fetches a licensed
 image once, on the server, and serves it from this origin. Because the URL comes from a feed, that
@@ -58,8 +58,11 @@ address it checked, follows at most three redirects with the same checks, and st
 
 ## Variety and labels
 
-The front page takes at most one story per organization unless several newsrooms report it
-(`spread` in `src/verify.js`), so one busy press office cannot fill the page. Each story is
+The front page prefers variety: while other organizations have a story that qualifies, each
+organization gets one place, and a story several newsrooms report is exempt (`spread` in
+`src/verify.js`). This is a preference, not a hard limit. If too few organizations qualify to fill
+the page, the remaining places go to the next stories in ranked order, so one organization can
+then hold more than one. Each story is
 labelled by how it was verified: confirmed by independent newsrooms, direct from the organization
 that published it, analysis from one outlet, official data, or not yet verified. The label, the
 sources and the reasons for the ranking are shown under every story.
@@ -110,8 +113,11 @@ covered) still lives in the browser; syncing it across devices needs accounts, w
 | Need | How it works |
 | --- | --- |
 | Permissions | Only sources marked `authorized` in `src/sources.js` are fetched. After every ingest, library content from any source that is no longer authorized is deleted. |
-| Publisher removal | `npm run admin -- remove-publisher <group>` deletes stories that came only from that publisher, forces a rewrite of stories it contributed to, deletes their audio, blocks re-ingestion, and clears every assembled edition. |
-| Corrections | `npm run admin -- correct <id> "note" "new summary"` replaces the text, shows the note to readers, bumps the version and redoes the narration. |
+| Publisher removal | `npm run admin -- remove-publisher <group>` deletes stories that came only from that publisher, forces a rewrite of stories it contributed to, deletes their audio and cached pictures, drops any data story built on its figures, blocks re-ingestion, and clears every assembled edition. |
+| Story removal | `npm run admin -- remove-story <id>` takes one story down in every format at once and remembers it: the story's reports are still clustered on later refreshes, so a new report on the same event joins them and is dropped with them instead of starting the story again. Any report that joins the removed story is remembered with it, so the story does not return when the original reports age out of their feeds. The removal is forgotten after the retention period; `restore-story <id>` undoes it sooner. Removing a daily data story (`d-markets`, `d-quakes`) covers that day only. |
+| Corrections | `npm run admin -- correct <id> "note" "new summary"` replaces the text, shows the note to readers, bumps the version and redoes the narration. Key points drawn from the old text are no longer shown. A correction outranks later automatic rewrites and stays in force until `lift-correction <id>`. |
+| Honest labels | Only newsrooms count as independent reporting. An organization's own release in the same story is credited as the primary source, never as a second newsroom, and analysis pieces from several outlets stay labelled analysis. |
+| Feed outages | Reports already held from a feed that fails one refresh are kept (within that source's age limit), so a story is not relabelled or rewritten because one publisher's server was briefly down. |
 | Expiration | Stories are deleted 7 days after they were last seen in a feed; cached audio after 14 days (`LIBRARY` in `src/policy.js`). |
 | Cache invalidation | Assembled editions are keyed on the newsroom's last update, so any new ingest, correction or removal produces fresh editions. |
 

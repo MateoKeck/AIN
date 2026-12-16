@@ -5,7 +5,7 @@
 //
 // Two layouts share every drawing routine: "landscape" (16:9, the Watch broadcast) and
 // "portrait" (9:16, Scroll's short clips).
-import { landDots, project, MAP_ASPECT } from './worldmap.js';
+import { landDots, project, onMap, MAP_ASPECT } from './worldmap.js';
 import { scaleSeries, formatValue, seriesChange } from './visuals.js';
 
 export const STATUS_COLORS = { confirmed: '#3ecf8e', official: '#5aa9ff', developing: '#ffc857', analysis: '#b79cff', data: '#2dd4bf', none: '#ffffff' };
@@ -54,6 +54,8 @@ function fitText(c, text, maxWidth) {
   while (s.length > 1 && c.measureText(s + '…').width > maxWidth) s = s.slice(0, -1);
   return s.replace(/\s+$/, '') + '…';
 }
+
+const STILL = typeof matchMedia === 'function' ? matchMedia('(prefers-reduced-motion: reduce)') : null;
 
 export class Broadcast {
   /** @param {HTMLCanvasElement} canvas */
@@ -106,6 +108,8 @@ export class Broadcast {
   draw(now = performance.now() / 1000, frame = {}) {
     const c = this.c, { W, H } = this;
     const s = this.scene;
+    // Reduced motion: every scene is drawn settled. Captions and progress still follow the narration.
+    if (STILL?.matches) now = this.sceneAt + 30;
     const t = Math.max(0, now - this.sceneAt);
     const dt = Math.min(0.1, Math.max(0, now - this.lastNow));
     this.lastNow = now;
@@ -447,7 +451,7 @@ export class Broadcast {
     if (h > r.h - 96) { h = r.h - 96; w = h * MAP_ASPECT; }
     const box = { x: r.x + (r.w - w) / 2, y: r.y + 58 + (r.h - 96 - h) / 2, w, h };
     this.#land(box, 'rgba(255,255,255,0.2)', 3.6);
-    const pts = [...(v.points || [])].sort((a, b) => a.t - b.t);
+    const pts = (v.points || []).filter((p) => onMap(p.lon, p.lat)).sort((a, b) => a.t - b.t);
     const shown = Math.ceil(pts.length * ease((t - 0.4) / 2.2));
     for (let i = 0; i < shown; i++) {
       const p = pts[i];
@@ -457,10 +461,12 @@ export class Broadcast {
       c.beginPath(); c.arc(x, y, rad, 0, Math.PI * 2); c.fill();
     }
     if (v.focus && t > 1.2) {
-      const [x, y] = project(v.focus.lon, v.focus.lat, box);
-      const pulse = (t * 0.8) % 1;
-      c.strokeStyle = rgba(ACCENT, 1 - pulse); c.lineWidth = 2;
-      c.beginPath(); c.arc(x, y, 8 + pulse * 26, 0, Math.PI * 2); c.stroke();
+      if (onMap(v.focus.lon, v.focus.lat)) {
+        const [x, y] = project(v.focus.lon, v.focus.lat, box);
+        const pulse = (t * 0.8) % 1;
+        c.strokeStyle = rgba(ACCENT, 1 - pulse); c.lineWidth = 2;
+        c.beginPath(); c.arc(x, y, 8 + pulse * 26, 0, Math.PI * 2); c.stroke();
+      }
       c.font = `600 16px ${SANS}`;
       const label = fitText(c, v.focus.label || '', r.w - 60);
       c.fillStyle = '#fff';

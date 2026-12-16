@@ -36,7 +36,8 @@ cp .env.example .env
 | `ACCESS_CODE` | Reachable from other devices; asks for the code | Reachable from this computer only |
 | `ANTHROPIC_API_KEY` | Claude writes summaries, takeaways and spoken scripts, checked against the sources | Each story shows the source's own words |
 | `OPENAI_API_KEY` or `ELEVENLABS_API_KEY` | Natural narration, generated once per story and cached | Mac system voice (development only) or the device's voice |
-| `ADMIN_TOKEN` | Corrections, publisher removal and the cost report | Those endpoints do not exist |
+| `ADMIN_TOKEN` | Corrections, story and publisher removal, and the cost report | Those endpoints do not exist |
+| `TRUST_PROXY=1` | Set this when the app runs behind a host's proxy or load balancer, so sign-in attempts are counted per visitor | Attempts are counted per connecting address |
 
 Other commands:
 
@@ -107,7 +108,8 @@ newsroom covers those well. Closing that gap is a licensing decision, not an eng
 
 Narration is one script per story, voiced once and reused by Listen, Watch and Scroll clips. The
 Watch broadcast is drawn in the browser from story data (no generated footage), so it costs nothing
-per viewer, and "Save as video" records it to an MP4 on the device. What was built, what was
+per viewer, and "Save as video" records it to an MP4 on the device (WebM where the browser has no MP4
+encoder). What was built, what was
 evaluated, and which tools are worth connecting next are in [docs/MEDIA.md](docs/MEDIA.md).
 
 ## Where things are
@@ -125,7 +127,7 @@ evaluated, and which tools are worth connecting next are in [docs/MEDIA.md](docs
 | `src/datadesk.js`, `media.js`, `images.js` | Data stories, the visual chosen for each story, the licensed image proxy |
 | `src/meter.js` | Cost instrumentation |
 | `public/` | The app: `read.js`, `article.js`, `listen.js`, `watch.js`, `broadcast.js`, `scroll.js`, `welcome.js`, shared `player.js`, `store.js`, `dom.js` |
-| `test/` | `node --test` suites, including end-to-end passes over HTTP |
+| `test/` | `node --test` suites: end-to-end passes over HTTP, editorial safety and hostile input (`hardening.test.js`), the offline worker (`sw.test.js`), the paid AI paths against stand-ins (`ai.test.js`) |
 | `docs/` | [Sources and licences](docs/SOURCES.md), [audio and video](docs/MEDIA.md), [deployment](docs/DEPLOY.md) |
 
 ## Known limits
@@ -142,4 +144,8 @@ evaluated, and which tools are worth connecting next are in [docs/MEDIA.md](docs
   fixtures and a few days of live feeds.
 - **Video export records in real time** in the browser, so a four-minute broadcast takes four
   minutes. It needs a current Chrome, Edge, Safari or Firefox.
+- **Offline use is tested in code, not in a browser.** The service worker is exercised by
+  `test/sw.test.js` against a simulated cache and network; installing the app on a phone and
+  opening it without a connection has not been tried.
+- **The container has not been built locally** (no Docker on the build machine); CI builds it.
 - **Payments, tiers and usage limits are not built**, by design, for V1.

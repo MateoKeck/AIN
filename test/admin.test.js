@@ -73,3 +73,37 @@ test('removing a publisher takes its stories out of every format immediately', a
   assert.ok(Object.values(feed.stories).every((s) => s.citations.every((c) => c.source !== 'U.S. Food and Drug Administration')));
   assert.equal((await admin('/api/admin/unblock-publisher', { group: 'us-fda' })).status, 200);
 });
+
+test('removing one story keeps it out, and an editor can put it back', async () => {
+  const target = (await stories()).find((s) => /Central bank|interest rates/i.test(s.headline));
+  assert.ok(target);
+  assert.equal((await admin('/api/admin/remove-story', { id: 'cmissing' })).status, 404);
+  assert.equal((await admin('/api/admin/remove-story', { id: target.id })).status, 200);
+  assert.ok(!(await stories()).some((s) => s.id === target.id), 'gone from the paper');
+  const feed = await (await fetch(`${base}/api/feed?${q}&count=20`)).json();
+  assert.ok(!Object.keys(feed.stories).includes(target.id), 'and from Scroll');
+  // The feeds still carry its reports: the next refresh must not bring it back.
+  const { getState, setArticles: again } = await import('../src/pipeline.js');
+  again(getState().articles, Date.now() + 5);
+  assert.ok(!(await stories()).some((s) => /Central bank|interest rates/i.test(s.headline)), 'still gone after a refresh');
+  const lib = await (await admin('/api/admin/library')).json();
+  assert.ok(lib.removed.some((r) => r.id === target.id));
+  assert.equal((await admin('/api/admin/restore-story', { id: target.id })).status, 200);
+  assert.ok((await stories()).some((s) => s.id === target.id), 'back once restored');
+  assert.equal((await admin('/api/admin/restore-story', { id: target.id })).status, 404, 'nothing left to restore');
+});
+
+test('a correction can be lifted', async () => {
+  const target = (await stories()).find((s) => /Ceasefire|truce/i.test(s.headline + s.summary));
+  assert.ok(target.correction, 'corrected earlier in this file');
+  assert.equal((await admin('/api/admin/correct', { id: target.id, clear: true })).status, 200);
+  const after = (await stories()).find((s) => s.id === target.id);
+  assert.equal(after.correction, null);
+  assert.notEqual(after.summary, 'The truce begins at noon.');
+});
+
+test('malformed admin requests are refused, not crashed on', async () => {
+  const raw = (body) => fetch(base + '/api/admin/correct', { method: 'POST', headers: { 'x-admin-token': 'editor-token-123456', 'content-type': 'application/json' }, body });
+  for (const body of ['null', '[]', '"text"', '7', '{bad json']) assert.equal((await raw(body)).status, 400, body);
+  assert.equal((await raw('{}')).status, 404, 'a well-formed request for no story');
+});

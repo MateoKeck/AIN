@@ -20,13 +20,29 @@ export function cleanUrl(raw) {
   }
 }
 
+const MAX_FEED_BYTES = 3 * 1024 * 1024; // the largest real feed we read is about a tenth of this
+
+/** A response body as text, refusing anything larger than `max` bytes without buffering it all first. */
+export async function readCapped(res, max) {
+  if (Number(res.headers.get('content-length') || 0) > max) { await res.body?.cancel().catch(() => {}); throw new Error('feed too large'); }
+  if (!res.body) return (await res.text()).slice(0, max);
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of res.body) {
+    size += chunk.length;
+    if (size > max) throw new Error('feed too large'); // leaving the loop cancels the download
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks).toString('utf8');
+}
+
 export async function fetchFeed(src, timeoutMs = 10000) {
   const res = await fetch(src.url, {
     signal: AbortSignal.timeout(timeoutMs),
     headers: { 'user-agent': USER_AGENT, accept: 'application/rss+xml, application/atom+xml, application/xml, text/xml, */*' },
   });
   if (!res.ok) throw new Error('HTTP ' + res.status);
-  const items = parseFeed(await res.text());
+  const items = parseFeed(await readCapped(res, MAX_FEED_BYTES));
   if (!items.length) throw new Error('no items parsed');
   return items;
 }
@@ -43,8 +59,10 @@ export function toArticle(item, src, now = Date.now()) {
   const p = src.permission || {};
   // Full text and images are kept only where the source's licence covers them.
   const body = p.fullText === true && item.content ? item.content.slice(0, MAX_BODY) : ''; // explicit opt-in, like images
-  const image = p.images && item.image && cleanUrl(item.image.url)
-    ? { url: cleanUrl(item.image.url), alt: item.image.alt || '', credit: p.images.credit || p.attribution || src.name, license: p.images.license || p.license || null }
+  // Pictures need their own explicit grant: an object naming the credit and licence, never just "true".
+  const grant = p.images && typeof p.images === 'object' && (p.images.license || p.license) ? p.images : null;
+  const image = grant && item.image && cleanUrl(item.image.url)
+    ? { url: cleanUrl(item.image.url), alt: item.image.alt || '', credit: grant.credit || p.attribution || src.name, license: grant.license || p.license, group: src.group }
     : null;
   return {
     title: item.title, summary, body, image, categories: item.categories || [], author, url,

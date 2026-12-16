@@ -2,14 +2,18 @@
 // Built from today's edition, pinned once per day, and it ends. There is no "load more",
 // no comments, no followers, no streaks, and nothing plays on to the next card by itself.
 import { h, api, ago, minutes, statusOf, statusEl, sourceNames, saveButton, seenTag, captionAt, setIcon } from './dom.js';
-import { prefs, seen, saved, daily } from './store.js';
+import { prefs, seen, saved, daily, today } from './store.js';
 import { Voice } from './player.js';
 import { Broadcast, sceneFor } from './broadcast.js';
 import { visualEl } from './visuals.js';
 
+const REDUCED = matchMedia('(prefers-reduced-motion: reduce)');
+
 export function createScroll(root, ctx) {
   let d = null;          // today's pinned feed + progress (persisted)
-  let builtFor = null;   // which pinned feed the DOM currently shows
+  let builtFor = '';     // identity of the pinned feed the DOM currently shows
+  let loading = null;    // the request for today's feed, while one is out
+  let loadingKey = '';   // the preferences that request was made for
   let pages = [];        // [cover, ...cards, done]
   let active = -1;
   let dwell = null;
@@ -26,6 +30,14 @@ export function createScroll(root, ctx) {
       const items = [...el.children];
       items.forEach((li) => { li.hidden = false; });
       items.forEach((li, i) => { if (i > 0 && li.offsetTop - el.offsetTop + li.offsetHeight > el.clientHeight + 1) li.hidden = true; });
+      // The first point always shows; when even that is too long it ends on a whole line with an ellipsis.
+      const first = items[0]?.firstElementChild;
+      if (first) {
+        const lh = parseFloat(getComputedStyle(el).lineHeight) || 24;
+        const lines = String(Math.max(1, Math.floor((el.clientHeight + 1) / lh)));
+        first.style.webkitLineClamp = lines;
+        first.style.lineClamp = lines;
+      }
       return;
     }
     const lh = parseFloat(getComputedStyle(el).lineHeight) || 24;
@@ -41,23 +53,54 @@ export function createScroll(root, ctx) {
       if (clipUi) { clipUi.card.classList.remove('playing'); clipUi.fraction = 1; setIcon(clipUi.playBtn, 'play', 'Play again'); drawClip(clipUi); }
       clipUi = null; // the clip ends here; nothing else starts
     },
+    onInterrupted: () => stopClip(), // the episode took the device voice back
   });
 
   const feedKey = (p) => prefs.query(p, { count: p.count, visual: p.visual });
   const label = (story) => (story.status === 'data' ? 'By the numbers' : ctx.labels[story.topics?.[0]] || 'News');
 
+  // What is on screen was built for this day, these preferences and this feed.
+  const identity = (x) => (x ? `${x.date}|${x.key}|${x.feed?.generatedAt || 0}|${x.feed?.cards?.length || 0}` : '');
+  // The pin fixes which cards the day has; their words follow the newsroom. This is how the cards
+  // on screen know that a story has since been corrected or rewritten.
+  const wording = (s) => (s ? `${s.version || 0}.${s.correction?.at || 0}.${s.headline}.${s.summary}` : '');
+  const revisions = (x) => (x?.feed?.cards || []).map((c) => wording(ctx.story(c.storyId))).join('|');
+  const drawn = (x) => identity(x) + '#' + revisions(x);
+
   async function show() {
     const p = prefs.get();
     const key = feedKey(p);
-    d = daily.get(key);
+    const found = daily.get(key);
+    const pinned = found?.feed?.cards?.length ? found : null; // an empty feed is never kept
+    // Keep working with the object already on screen (it holds the live progress) while it is still today's.
+    if (pinned) { if (!(d && identity(d) === identity(pinned))) d = pinned; }
+    // Nothing stored (site data blocked, storage full): the feed held in memory still serves, for today and these preferences.
+    else if (!(d && d.key === key && d.date === today() && d.feed?.cards?.length)) d = null;
     if (!d) {
+      if (loading && loadingKey === key) return loading; // one request, however many times the tab is opened meanwhile
       root.replaceChildren(h('p', { class: 'loading' }, 'Preparing today’s Scroll…'));
-      // Stories already covered elsewhere are left out when the day's feed is first built; the pin keeps it stable after that.
-      try { d = daily.pin(key, await api('/api/feed?' + key + '&skip=' + ctx.skipIds())); }
-      catch { root.replaceChildren(h('div', { class: 'empty' }, h('p', {}, 'Could not load your Scroll. Check your connection and try again.'), h('button', { type: 'button', class: 'primary', onclick: show }, 'Try again'))); return; }
-      if (ctx.tab() !== 'scroll') return;
+      const skip = ctx.skipIds();
+      loadingKey = key;
+      const mine = (loading = (async () => {
+        // Stories already covered elsewhere are left out when the day's feed is first built; the pin keeps it stable after that.
+        let feed = null;
+        try { feed = await api('/api/feed?' + key + '&skip=' + skip); } catch { /* reported below */ }
+        if (loading !== mine) return; // preferences changed while this was out: the newer request is in charge
+        loading = null;
+        if (!feed) { root.replaceChildren(h('div', { class: 'empty' }, h('p', {}, 'Could not load your Scroll. Check your connection and try again.'), h('button', { type: 'button', class: 'primary', onclick: show }, 'Try again'))); return; }
+        if (!feed.cards?.length) {
+          // Nothing to show is not worth remembering: an empty feed pinned now would hide the stories that arrive later today.
+          builtFor = '';
+          root.replaceChildren(h('div', { class: 'empty' }, h('p', {}, ctx.notice() || (skip ? 'You’ve already covered today’s stories in your other formats.' : 'No stories in today’s edition yet.')), h('button', { type: 'button', class: 'primary', onclick: show }, 'Check again')));
+          return;
+        }
+        d = daily.pin(key, feed);
+        if (ctx.tab() === 'scroll') show();
+      })());
+      return loading;
     }
-    if (builtFor !== d) build();
+    if (builtFor !== drawn(d)) build();
+    else track(active); // same cards as before: leaving the tab stopped the count for the card on screen
     clearInterval(clockTimer);
     clockTimer = setInterval(() => {
       if (ctx.tab() !== 'scroll' || document.hidden || !d || d.done) return;
@@ -75,7 +118,7 @@ export function createScroll(root, ctx) {
     if (d) daily.update(d, {});
   }
 
-  function reset() { builtFor = null; d = null; active = -1; }
+  function reset() { builtFor = ''; d = null; active = -1; }
 
   // ---- cards ----------------------------------------------------------------
   function foot(story, { compact = false } = {}) {
@@ -96,7 +139,7 @@ export function createScroll(root, ctx) {
     return h('section', { class: 'card written' }, h('div', { class: 'card-inner' },
       cardTop(story, n, total),
       h('h2', { class: 'card-hed' }, story.headline),
-      points.length >= 2 ? h('ul', { class: 'takeaways' }, points.slice(0, 3).map((t) => h('li', {}, t))) : story.summary ? h('p', { class: 'card-dek' }, story.summary) : null,
+      points.length >= 2 ? h('ul', { class: 'takeaways' }, points.slice(0, 3).map((t) => h('li', {}, h('span', {}, t)))) : story.summary ? h('p', { class: 'card-dek' }, story.summary) : null,
       warningsOf(story),
       foot(story)));
   }
@@ -214,7 +257,7 @@ export function createScroll(root, ctx) {
 
   // ---- build ------------------------------------------------------------------
   function build() {
-    builtFor = d;
+    builtFor = drawn(d);
     active = -1;
     sizer?.disconnect();
     const { feed } = d;
@@ -224,9 +267,10 @@ export function createScroll(root, ctx) {
     const count = h('span', { class: 'sc-count' });
     const fill = h('i');
     const left = h('span', { class: 'sc-left' });
-    top = { count, fill, left };
+    const bar = h('div', { class: 'sc-bar', role: 'progressbar', 'aria-label': 'Progress through today’s stories', 'aria-valuemin': '0', 'aria-valuemax': String(total), 'aria-valuenow': '0' }, fill);
+    top = { count, fill, left, bar };
     const scroller = h('div', { class: 'scroller', tabindex: '0', 'aria-label': 'Today’s stories' });
-    const go = (i) => pages[Math.max(0, Math.min(pages.length - 1, i))]?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    const go = (i) => pages[Math.max(0, Math.min(pages.length - 1, i))]?.scrollIntoView({ behavior: REDUCED.matches ? 'auto' : 'smooth', block: 'start' });
 
     const mix = feed.cards.reduce((m, c) => ({ ...m, [c.format]: (m[c.format] || 0) + 1 }), {});
     const visuals = (mix.chart || 0) + (mix.map || 0) + (mix.photo || 0);
@@ -244,7 +288,12 @@ export function createScroll(root, ctx) {
       const latest = ctx.story(c.storyId);
       const story = latest && pinned ? { ...pinned, ...latest, media: latest.media || pinned.media } : pinned;
       const v = story.media?.visual?.type;
-      const el = c.format === 'video' && c.clip ? videoCard(story, c.clip, i + 1, total)
+      // A pinned clip was narrated and captioned from the story as it stood then. If the story has
+      // since been corrected or rewritten, the clip would say the old words under the new
+      // headline, so that card is shown as a written card instead.
+      const revised = !!(latest && pinned) && (latest.version !== pinned.version || (latest.correction?.at || 0) !== (pinned.correction?.at || 0)
+        || latest.headline !== pinned.headline || latest.summary !== pinned.summary);
+      const el = c.format === 'video' && c.clip && !revised ? videoCard(story, c.clip, i + 1, total)
         : (c.format === 'chart' || c.format === 'map') && (v === 'chart' || v === 'map') ? dataCard(story, i + 1, total)
         : c.format === 'photo' && v === 'photo' ? photoCard(story, i + 1, total)
         : c.format === 'numbers' && story.media?.numbers?.length ? numbersCard(story, i + 1, total)
@@ -274,7 +323,7 @@ export function createScroll(root, ctx) {
       if (['ArrowDown', 'PageDown', ' '].includes(e.key) && e.target === scroller) { e.preventDefault(); go(active + 1); }
       if (['ArrowUp', 'PageUp'].includes(e.key) && e.target === scroller) { e.preventDefault(); go(active - 1); }
     });
-    root.replaceChildren(h('div', { class: 'scroll-top' }, count, h('div', { class: 'sc-bar', role: 'progressbar', 'aria-label': 'Progress through today’s stories' }, fill), left), scroller);
+    root.replaceChildren(h('div', { class: 'scroll-top' }, count, bar, left), scroller);
 
     if ('IntersectionObserver' in window) {
       const io = new IntersectionObserver((entries) => { for (const e of entries) if (e.isIntersecting) setActive(Number(e.target.dataset.page)); }, { root: scroller, threshold: 0.6 });
@@ -296,6 +345,18 @@ export function createScroll(root, ctx) {
     setActive(resumeAt);
   }
 
+  /** A card counts as seen once it has been on screen for a moment. */
+  function track(i) {
+    clearTimeout(dwell);
+    const c = d?.feed?.cards?.[i - 1];
+    if (!c) return;
+    dwell = setTimeout(() => {
+      if (!d) return;
+      seen.mark(c.storyId, 'scroll');
+      if (!d.viewed.includes(c.storyId)) daily.update(d, { viewed: [...d.viewed, c.storyId] });
+    }, 1500);
+  }
+
   function setActive(i) {
     if (i === active || !d) return;
     active = i;
@@ -309,12 +370,10 @@ export function createScroll(root, ctx) {
     top.count.textContent = i === 0 ? `${total} ${total === 1 ? 'story' : 'stories'}` : i > total ? 'Done' : `${i} of ${total}`;
     top.left.textContent = i > total ? '' : `${minutes(remaining)} left`;
     top.fill.style.width = Math.min(100, (Math.max(0, i) / (total + 1)) * 100) + '%';
+    top.bar.setAttribute('aria-valuenow', String(Math.min(total, Math.max(0, i))));
+    top.bar.setAttribute('aria-valuetext', top.count.textContent);
+    track(i);
     if (cardIndex >= 0 && cardIndex < total) {
-      const c = feed.cards[cardIndex];
-      dwell = setTimeout(() => {
-        seen.mark(c.storyId, 'scroll');
-        if (!d.viewed.includes(c.storyId)) daily.update(d, { viewed: [...d.viewed, c.storyId] });
-      }, 1500);
       const ui = pages[i]._clip;
       if (ui && prefs.get().autoplay) playClip(ui, { muted: true }); // autoplay is opt-in, muted, and never chains to the next card
     }

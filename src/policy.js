@@ -81,14 +81,19 @@ export const PRICES = {
 export const TARGETS = { freeUserMonthly: 0.2, premiumUserMonthly: 2.0 };
 
 // Housekeeping announcements from official feeds that are not news (media logistics etc.).
-export const ROUTINE_RELEASE = /\b(media (advisory|accreditation|invited|availability)|invites? media|to (host|hold) (a )?(media|press|news) (briefing|conference|teleconference|call)|coverage (set|schedule)|schedule (of|for) (events|meetings)|meeting (minutes|agenda)|approval of application|we(’|')?re hiring|job opening|vacanc(y|ies))\b/i;
+// ...and advice or how-to posts, which are guidance for an audience, not news of an event.
+// "Tips for ..." counts only as the headline's own form ("Winter safety tips for drivers"), not as
+// words inside a news headline ("New law protects tips for hospitality workers").
+export const ROUTINE_RELEASE = /\b(media (advisory|accreditation|invited|availability)|invites? media|to (host|hold) (a )?(media|press|news) (briefing|conference|teleconference|call)|coverage (set|schedule)|schedule (of|for) (events|meetings)|meeting (minutes|agenda)|approval of application|we(’|')?re hiring|job opening|vacanc(y|ies)|now is the time to|how to (prepare|apply|register|get|claim|check|stay)|what you need to know|get(ting)? ready for|a guide to|your questions answered|frequently asked questions|faqs?|reminder (to|for|about))\b|(?:^|[:|–—-]\s*)(?:(?:\d+|top|quick|simple|safety|expert|helpful|practical|essential|seasonal|holiday|winter|summer|travel|more)\s+){0,3}tips (?:for|on|to)\b/i;
 
 // Headlines shaped like features, explainers, interviews or opinion rather than news reports.
 // Deliberately narrow: "Will Smith ...", "Court agrees to review ruling" and "Police interview
 // witnesses" are news. Generic words only count as a label ("Analysis: ...", "... | Opinion").
 const FORM_LABEL = '(?:analysis|opinion|commentary|interview|review|perspective|explainer|essay|podcast|q ?& ?a)';
 export const ANALYSIS_TITLE = new RegExp([
-  '^(?:how|why|what|inside|behind|meet|remembering|reflections?|lessons? (?:from|of|in))\\b',
+  '^(?:how|why|inside|behind|meet|remembering|reflections?|lessons? (?:from|of|in))\\b',
+  // "What officials called a minor fire kills 20" is news: only the explainer shapes count.
+  "^what (?:(?:is|are|was|were|does|do|did|happens|happened|comes next|it means|it takes|this means|that means|we (?:know|learned)|you (?:need|should)|to (?:know|expect|watch))\\b|[^,:]{1,60} (?:means? for|means? to|tells? us|reveals? about|says? about|could mean|would mean|might mean)\\b)",
   '^the (?:case (?:for|against)|story of|rise (?:of|and)|fall of|future of|problem with|trouble with|truth about|fight (?:for|over)|struggle (?:for|over)|battle (?:for|over)|legacy of|art of|politics of|hidden|untold|making of|limits of|myth of)\\b',
   '\\?\\s*$',
   `^${FORM_LABEL}\\s*[:|–—-]`,

@@ -16,13 +16,13 @@
 // - Each file's real duration is recorded, so captions, the broadcast and exported video stay in sync.
 import crypto from 'node:crypto';
 import { execFile } from 'node:child_process';
-import { existsSync, readdirSync, readFileSync, statSync, unlinkSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { limiter } from './llm.js';
-import { meter } from './meter.js';
+import { meter, billedCharsToday } from './meter.js';
 import { DATA_DIR } from './paths.js';
 
 const run = promisify(execFile);
@@ -67,14 +67,19 @@ let usedToday = 0;
 // Real durations of everything already on disk (so a restart keeps timing exact).
 try { for (const [id, sec] of Object.entries(JSON.parse(readFileSync(path.join(DIR, 'durations.json'), 'utf8')))) durations.set(id, sec); } catch { /* none yet */ }
 let durTimer = null;
+/** Written whole to a side file and renamed into place, so a crash mid-write cannot leave half a file. */
+function writeDurations() {
+  clearTimeout(durTimer);
+  durTimer = null;
+  const file = path.join(DIR, 'durations.json');
+  try { mkdirSync(DIR, { recursive: true }); writeFileSync(file + '.tmp', JSON.stringify(Object.fromEntries(durations))); renameSync(file + '.tmp', file); } catch { /* best effort */ }
+}
 function saveDurations() {
   if (durTimer) return;
-  durTimer = setTimeout(async () => {
-    durTimer = null;
-    try { await mkdir(DIR, { recursive: true }); await writeFile(path.join(DIR, 'durations.json'), JSON.stringify(Object.fromEntries(durations))); } catch { /* best effort */ }
-  }, 1500);
+  durTimer = setTimeout(writeDurations, 1500);
   durTimer.unref?.();
 }
+process.once('exit', () => { if (durTimer) writeDurations(); });
 
 export const ttsUsage = () => ({ mode: ttsMode(), label: provider().label, model: provider().model(), voice: provider().voice(), paid: provider().paid, usedToday, dailyLimit: DAILY_CHAR_LIMIT });
 
@@ -107,7 +112,9 @@ export const durationOf = (id) => durations.get(id) ?? null;
 // ---- providers ---------------------------------------------------------------------
 function spend(text) {
   const today = new Date().toISOString().slice(0, 10);
-  if (today !== day) { day = today; usedToday = 0; }
+  // The day's count starts from what the usage file already records, so a restart (or a crash
+  // loop) cannot hand out a fresh daily allowance.
+  if (today !== day) { day = today; usedToday = billedCharsToday(); }
   if (usedToday + text.length > DAILY_CHAR_LIMIT) throw Object.assign(new Error('daily voice budget reached'), { code: 'BUDGET' });
   usedToday += text.length;
 }
@@ -141,6 +148,7 @@ async function elevenlabsSpeech(text) {
 /** Make the text easier for a basic synthesizer to say naturally. */
 export function forSystemVoice(text) {
   return text
+    .replace(/\[\[|\]\]/g, ' ') // "[[ ]]" is how `say` takes embedded commands: text from a feed must never reach it as one
     .replace(/[“”]/g, '"').replace(/[‘’]/g, "'")
     .replace(/\bU\.S\./g, 'U S').replace(/\bU\.K\./g, 'U K').replace(/\bE\.U\./g, 'E U')
     .replace(/(\d)%/g, '$1 percent')
@@ -287,10 +295,16 @@ export async function episodeFor(segments, gapSeconds = 0.45) {
       for (const seg of segments) {
         const audio = await audioFor(seg.id);
         if (!audio) throw new Error('segment audio unavailable');
-        const wavPath = path.join(DIR, `${seg.id}.dec.wav`);
-        await run('/usr/bin/afconvert', ['-f', 'WAVE', '-d', `LEI16@${PCM_RATE}`, path.join(DIR, `${seg.id}.m4a`), wavPath], { timeout: 60000 });
-        const pcm = wavData(await readFile(wavPath));
-        rm(wavPath, { force: true }).catch(() => {});
+        // Shared segments (bridges, the outro) have the same id in every reader's rundown, so two
+        // episodes built at once must not decode into one file.
+        const wavPath = path.join(DIR, `${seg.id}.${crypto.randomUUID()}.dec.wav`);
+        let pcm;
+        try {
+          await run('/usr/bin/afconvert', ['-f', 'WAVE', '-d', `LEI16@${PCM_RATE}`, path.join(DIR, `${seg.id}.m4a`), wavPath], { timeout: 60000 });
+          pcm = wavData(await readFile(wavPath));
+        } finally {
+          await rm(wavPath, { force: true }).catch(() => {});
+        }
         chapters.push({ start: Math.round(seconds * 10) / 10, title: seg.title || '', storyId: seg.storyId || null });
         parts.push(pcm, gap);
         seconds += pcmSeconds(pcm) + gapSeconds;
@@ -312,10 +326,29 @@ export async function episodeFor(segments, gapSeconds = 0.45) {
     }
     const meta = { seconds: Math.round(seconds * 10) / 10, chapters };
     await writeFile(metaFile, JSON.stringify(meta));
+    pruneEpisodes();
     return { buf, ext: p.ext, mime: p.mime, ...meta };
   })().finally(() => inflight.delete('ep-' + key));
   inflight.set('ep-' + key, job);
   return job;
+}
+
+const MAX_EPISODES = Math.max(4, Number(process.env.EPISODE_FILES_KEPT || 40));
+/**
+ * Episode files are one per combination of stories, so every reader with different settings makes
+ * a new one. Only the most recent are kept; an older one is simply rebuilt from the cached
+ * per-story audio if someone asks for it again.
+ */
+export function pruneEpisodes(keep = MAX_EPISODES) {
+  let n = 0;
+  try {
+    const eps = readdirSync(DIR).filter((f) => /^ep-[a-f0-9]{32}\.(mp3|m4a)$/.test(f)).map((f) => ({ f, t: statSync(path.join(DIR, f)).mtimeMs })).sort((a, b) => b.t - a.t);
+    for (const { f } of eps.slice(keep)) {
+      for (const name of [f, f.replace(/\.(mp3|m4a)$/, '.json')]) { try { unlinkSync(path.join(DIR, name)); } catch { /* already gone */ } }
+      n++;
+    }
+  } catch { /* no audio folder yet */ }
+  return n;
 }
 
 function stripId3(buf) {
