@@ -5,7 +5,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-const { tick, latest, seen } = await import('../src/clock.js');
+const { tick, latest, seen, restartClock, clockFile } = await import('../src/clock.js');
+const { execFileSync } = await import('node:child_process');
+const { mkdtempSync, rmSync, existsSync, readFileSync } = await import('node:fs');
+const os = await import('node:os');
+const path = await import('node:path');
 const { SOURCES } = await import('../src/sources.js');
 const { toArticle } = await import('../src/ingest.js');
 const { setArticles, getState, recluster } = await import('../src/pipeline.js');
@@ -76,3 +80,52 @@ test('a clock that was set back: texts and removals keep their order, across a r
   const forged = offer({ ...back, asOf: back.asOf + 86400000 * 365 });
   assert.ok(forged.saved[0].asOf <= latest());
 });
+
+
+test('the clock keeps a mark on disk, and after a restart starts from it', () => {
+  seen(Date.now() + 7200000); // the machine's clock ran two hours ahead, then was put right
+  const before = tick();
+  assert.ok(JSON.parse(readFileSync(clockFile, 'utf8')).upTo >= before, 'nothing later than the mark has been given out');
+  restartClock(); // nothing in memory, only the file
+  assert.ok(tick() > before, 'later than every reading before the restart, though the wall clock is behind them');
+});
+
+// The same in earnest: two processes, one after the other, on one data folder. The first
+// stamps a text while its clock runs ahead and a reader saves it; the second starts with the
+// clock put right and an editor removes the story.
+const child = (dir, script) => {
+  const env = { ...process.env, DATA_DIR: dir };
+  delete env.NODE_TEST_CONTEXT; // the child is the app itself, on the folder it is given
+  return JSON.parse(execFileSync(process.execPath, ['--input-type=module', '-e', script], { env, cwd: path.join(import.meta.dirname, '..'), encoding: 'utf8' }).trim().split('\n').at(-1));
+};
+const saves = `
+  const { tick, seen } = await import('./src/clock.js');
+  const { syncMerge, flushSync } = await import('./src/sync.js');
+  seen(Date.now() + 3600000);
+  const asOf = tick();
+  const prefs = { topics: ['world'], interests: [], described: '', general: 'balanced', count: 12, visual: 'balanced', autoplay: false, length: 'standard', skipSeen: true, speed: 1, onboarded: true };
+  const out = syncMerge('owner', { enable: true, since: Date.now(), prefs, prefsAt: Date.now(), saved: [{ id: 'd-markets', headline: 'Markets today', summary: 'Figures.', topics: ['business'], status: 'confirmed', leadSource: 'US Treasury', independentSources: 1, citations: [], savedAt: Date.now(), asOf }], gone: {} });
+  flushSync();
+  console.log(JSON.stringify({ asOf, kept: out.saved.map((e) => e.asOf) }));`;
+const removes = `
+  const { withdrawSaved, syncRead, flushSync } = await import('./src/sync.js');
+  const { readFileSync } = await import('node:fs');
+  const { syncFile } = await import('./src/sync.js');
+  withdrawSaved(['d-markets']);
+  flushSync();
+  console.log(JSON.stringify({ saved: syncRead('owner').saved.map((e) => e.id), removedAt: JSON.parse(readFileSync(syncFile, 'utf8')).withdrawn['d-markets'] }));`;
+for (const [name, lose] of [['with the clock’s own mark', false], ['from the readers’ copies alone, when the mark is lost', true]]) {
+  test('a new process whose wall clock is behind the stamps already given out still removes what it should: ' + name, () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'aina-clock-'));
+    try {
+      const first = child(dir, saves);
+      assert.ok(first.asOf > Date.now() + 3000000, 'stamped while the clock ran ahead');
+      assert.deepEqual(first.kept, [first.asOf]);
+      assert.ok(existsSync(path.join(dir, 'clock.json')));
+      if (lose) rmSync(path.join(dir, 'clock.json'));
+      const second = child(dir, removes);
+      assert.deepEqual(second.saved, [], 'the reader’s copy went with the removal');
+      assert.ok(second.removedAt > first.asOf, 'the removal is later than the text it removed');
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+}

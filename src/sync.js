@@ -84,8 +84,14 @@ function setAside(file, why) {
   return empty();
 }
 const READER = /^(owner|[a-f0-9]{10})$/;
-// Removals recorded before a restart stay earlier than every text stamped after it (clock.js).
-const carryOn = () => seen(db.floor, ...Object.values(db.withdrawn));
+// What was stamped before a restart stays earlier than everything stamped after it (clock.js):
+// the removals, and the texts in readers' copies, which may be the only record left of a stamp
+// (a data story is kept nowhere else).
+const carryOn = () => {
+  seen(db.floor);
+  for (const at of Object.values(db.withdrawn)) seen(at);
+  for (const doc of Object.values(db.readers)) for (const e of Object.values(doc.saved || {})) seen(e.asOf);
+};
 db = loadFrom(FILE);
 carryOn();
 let timer = null;
