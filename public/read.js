@@ -132,6 +132,7 @@ function editionEnd(edition, ctx) {
   const status = h('p', { class: 'end-status', role: 'status' });
   const button = h('button', { type: 'button', class: 'primary' }, 'Continue reading');
   let shown = 0;
+  const have = []; // the stories from beyond the edition already on the page: the next request names them
   const paint = (remaining) => {
     button.hidden = remaining <= 0;
     button.textContent = shown ? `Show ${Math.min(remaining, 8)} more` : 'Continue reading';
@@ -144,13 +145,14 @@ function editionEnd(edition, ctx) {
     button.disabled = true;
     status.textContent = 'Loading…';
     try {
-      const page = await ctx.more(shown);
+      const page = await ctx.more(have);
       const fresh = page.stories.filter((s) => !document.getElementById('story-' + s.id));
       const els = fresh.map((s) => storyEl(s, ctx, { picture: true }));
       head.hidden = false;
       list.append(...els);
       els.forEach((el) => readObserver?.observe(el));
-      shown = page.offset + page.stories.length;
+      have.push(...page.stories.map((s) => s.id));
+      shown = have.length;
       paint(page.remaining);
       // Keyboard and screen-reader users land on the first new story, not back at the button.
       els[0]?.querySelector('.hed-link')?.focus({ preventScroll: true });

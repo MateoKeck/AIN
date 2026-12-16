@@ -231,3 +231,37 @@ test('a story an editor removes leaves Continue reading, More like this and Read
   }
   assert.ok(!(await get('/api/story/more?id=' + near.id)).body.related.some((s) => s.id === gone.id));
 });
+
+// Last, because it removes a story other tests look for.
+test('Continue reading names what the reader has, so a story removed part-way through costs them none of the rest', async () => {
+  const first = (await get('/api/more?seen=')).body;
+  assert.equal(first.stories.length, MORE_PAGE);
+  assert.equal(first.offset, 0);
+  const expected = getState().assessed.filter((c) => c.status !== 'excluded').length - inEdition((await get('/api/edition')).body).length;
+  assert.equal(first.total, expected);
+
+  // One of the stories already on the reader's page is removed by an editor.
+  const have = first.stories.map((s) => s.id);
+  assert.ok(takeDownStory(have[0]));
+  // Asking by count would now start one story too far along: the ninth would never be shown.
+  const byCount = (await get('/api/more?offset=' + have.length)).body.stories.map((s) => s.id);
+  const all = new Set(have);
+  let page, pages = 0;
+  do {
+    page = (await get('/api/more?seen=' + have.join(','))).body;
+    for (const s of page.stories) { assert.ok(!all.has(s.id), 'never the same story twice'); all.add(s.id); have.push(s.id); }
+    assert.equal(page.remaining, page.total - page.offset - page.stories.length);
+  } while (page.remaining > 0 && ++pages < 30);
+  assert.equal(page.remaining, 0);
+  const edition = new Set(inEdition((await get('/api/edition')).body).map((s) => s.id));
+  const eligible = getState().assessed.filter((c) => c.status !== 'excluded' && !edition.has(c.id)).map((c) => c.id);
+  assert.deepEqual(eligible.filter((id) => !all.has(id)), [], 'every story still in the newsroom was shown');
+  const second = (await get('/api/more?seen=' + first.stories.map((s) => s.id).join(','))).body.stories.map((s) => s.id);
+  assert.notDeepEqual(second, byCount, 'which a count alone would have got wrong');
+  assert.ok(!byCount.includes(second[0]), 'the story a count skips');
+
+  // Anything that is not a story id is ignored; everything named and unknown changes nothing.
+  const odd = (await get('/api/more?seen=' + encodeURIComponent('../../etc,<x>,c' + 'z'.repeat(40) + ',cnotheld1'))).body;
+  assert.equal(odd.offset, 0);
+  assert.equal(odd.stories.length, MORE_PAGE);
+});
