@@ -32,8 +32,14 @@ function index() {
 }
 index();
 
+// `dirty` says memory holds something the file does not. It is tracked apart from the timer, so
+// a save that fails is tried again (with a growing pause) and once more when the process exits.
 let timer = null;
-function touch() { if (!timer) { timer = setTimeout(flushInvites, 2000); timer.unref?.(); } }
+let dirty = false;
+let failures = 0;
+const RETRY_MAX_MS = 5 * 60 * 1000;
+function schedule(ms) { if (!timer) { timer = setTimeout(flushInvites, ms); timer.unref?.(); } }
+function touch() { dirty = true; schedule(2000); }
 /** Written whole to a side file and renamed into place, so a crash mid-write cannot leave half a file. */
 export function flushInvites() {
   clearTimeout(timer);
@@ -42,10 +48,18 @@ export function flushInvites() {
     mkdirSync(DATA_DIR, { recursive: true });
     writeFileSync(FILE + '.tmp', JSON.stringify(db), { mode: 0o600 });
     renameSync(FILE + '.tmp', FILE);
+    dirty = false;
+    failures = 0;
     return true;
-  } catch (e) { console.warn('[invites] could not save:', e.message); return false; }
+  } catch (e) {
+    console.warn('[invites] could not save:', e.message);
+    failures++;
+    // Only recorded activity waits for a retry; a failed invite or revocation is undone by its caller.
+    if (dirty) schedule(Math.min(2000 * 2 ** Math.min(failures, 10), RETRY_MAX_MS));
+    return false;
+  }
 }
-process.once('exit', () => { if (timer) flushInvites(); });
+process.once('exit', () => { if (dirty) flushInvites(); });
 
 /** What a person may type: any case, with or without the dashes and spaces. */
 const normalize = (input) => String(input ?? '').toLowerCase().replace(/[\s-]+/g, '');
@@ -127,5 +141,6 @@ export function listInvites() {
 }
 
 /** Test helpers. */
-export function resetInvites() { db = shape(); index(); }
-export function reloadInvitesFromDisk() { flushInvites(); db = shape(JSON.parse(readFileSync(FILE, 'utf8'))); index(); }
+export function resetInvites() { clearTimeout(timer); timer = null; dirty = false; failures = 0; db = shape(); index(); }
+/** What a restart would find: the file as it is, without saving first. */
+export function reloadInvitesFromDisk() { db = shape(JSON.parse(readFileSync(FILE, 'utf8'))); index(); }
