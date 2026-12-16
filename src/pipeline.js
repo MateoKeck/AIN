@@ -5,7 +5,7 @@ import { ingestAll } from './ingest.js';
 import { cluster } from './cluster.js';
 import { assess } from './verify.js';
 import { ACTIVE_SOURCES } from './sources.js';
-import { maintain, isBlocked, isRemoved, removedUrls, removeStory, extendRemoval, announceLive } from './library.js';
+import { maintain, isBlocked, isRemoved, removedUrls, removeStory, extendRemoval } from './library.js';
 import { refreshData, dataState, dropDataStory } from './datadesk.js';
 import { pruneImages } from './images.js';
 import { LIBRARY } from './policy.js';
@@ -25,8 +25,6 @@ export function setArticles(articles, now = Date.now()) {
     if (held) extendRemoval(c.articles.map((a) => a.url)); // the reports that joined it are removed with it, for good
     return !held && !isRemoved(c.id);
   }).map((c) => assess(c, now));
-  // What is published now, removals already left out (see onLive in library.js).
-  announceLive(state.assessed.map((c) => c.id));
   state.rev++;
   state.updatedAt = now;
   state.lastAttemptAt = now;
@@ -40,7 +38,7 @@ export async function refresh() {
     state.lastAttemptAt = now;
     const [{ articles, report }] = await Promise.all([
       ingestAll({ now }),
-      process.env.NODE_TEST_CONTEXT ? null : refreshData({ now, blocked: isBlocked, removed: isRemoved, live: announceLive }).catch((e) => console.warn('[data desk]', e.message)),
+      process.env.NODE_TEST_CONTEXT ? null : refreshData({ now, blocked: isBlocked, removed: isRemoved }).catch((e) => console.warn('[data desk]', e.message)),
     ]);
     state.report = report;
     pruneImages(LIBRARY.audioRetentionDays * 86400000, now);

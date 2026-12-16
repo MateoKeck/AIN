@@ -176,6 +176,7 @@ export async function writeStory(c) {
     publishedAt: c.newest,
     firstPublishedAt: Math.min(...c.articles.map((a) => a.publishedAt || c.newest)),
     updatedAt: body.updatedAt,
+    asOf: body.updatedAt, // when this text was written here: what a saved copy is checked against (sync.js)
     history: body.history,
     correction: body.correction,
     leadSource: l.source,

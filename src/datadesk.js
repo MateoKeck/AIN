@@ -217,7 +217,7 @@ const MAX_YIELD_AGE_MS = 10 * 24 * 3600 * 1000;
 // The first days of January, when this year's yield file may not exist yet.
 const ROLLOVER_DAYS = 10;
 
-export async function refreshData({ now = Date.now(), force = false, blocked = () => false, removed = () => false, live = () => {} } = {}) {
+export async function refreshData({ now = Date.now(), force = false, blocked = () => false, removed = () => false } = {}) {
   if (state.refreshing) return state.refreshing;
   if (!force && now - state.updatedAt < MIN_REFRESH_MS) return state.stories;
   state.refreshing = (async () => {
@@ -250,12 +250,14 @@ export async function refreshData({ now = Date.now(), force = false, blocked = (
     keys.forEach((k, i) => { if (settled[i].status === 'fulfilled' && blocked(groupOfKey[k])) settled[i] = { status: 'rejected', reason: new Error('removed by an editor') }; });
     state.report = keys.map((k, i) => { const r = settled[i]; if (r.status === 'fulfilled') got[k] = r.value; return { id: 'data-' + k, ok: r.status === 'fulfilled', ...(r.status === 'fulfilled' ? { kept: r.value.length } : { error: String(r.reason?.message || r.reason) }) }; });
     const stories = [marketsStory({ treasury: got.treasury, ecb: got.ecb }), quakesStory({ all: got.quakesAll, significant: got.quakesSig }, now)].filter(Boolean)
-      .filter((s) => !removed(s.id) && !groupsOf(s).some((g) => blocked(g))); // a data story an editor took down, or a blocked publisher's, stays down
+      .filter((s) => !removed(s.id) && !groupsOf(s).some((g) => blocked(g))) // a data story an editor took down, or a blocked publisher's, stays down
+      // When this text was put together here. Its other times are the figures' own dates, which
+      // do not move when a story an editor took down is built again (see `asOf` in sync.js).
+      .map((s) => ({ ...s, asOf: now }));
     // If everything failed, keep the last good set rather than dropping the data briefing,
     // but never a story an editor removed or one built on a publisher that is now blocked.
     state.stories = stories.length ? stories : state.stories.filter((s) => !removed(s.id) && !groupsOf(s).some((g) => blocked(g)));
     state.updatedAt = now;
-    live(state.stories.map((s) => s.id)); // published now: an editor's removal that has lapsed no longer applies to new saves
     return state.stories;
   })().finally(() => { state.refreshing = null; });
   return state.refreshing;
