@@ -5,9 +5,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-const { tick, latest, seen, restartClock, clockFile } = await import('../src/clock.js');
+const { tick, latest, seen, restartClock, setClock, clockFile } = await import('../src/clock.js');
 const { execFileSync } = await import('node:child_process');
-const { mkdtempSync, rmSync, existsSync, readFileSync } = await import('node:fs');
+const { mkdtempSync, rmSync, existsSync, readFileSync, writeFileSync } = await import('node:fs');
 const os = await import('node:os');
 const path = await import('node:path');
 const { SOURCES } = await import('../src/sources.js');
@@ -32,7 +32,13 @@ test('no two readings are the same, and none is earlier than one before', () => 
   assert.ok(readings.every((t, i) => i === 0 || t > readings[i - 1]));
   assert.ok(latest() >= readings.at(-1));
   seen(readings.at(-1) + 1000, NaN, undefined, 'soon'); // found in a file after a restart
-  assert.ok(tick() > readings.at(-1) + 1000, 'the clock carries on from after it');
+  const next = tick();
+  assert.ok(next > readings.at(-1) + 1000, 'the clock carries on from after it');
+  // A stamp this server cannot have given out (a damaged entry) does not move the clock.
+  seen(next + 365 * 86400000, Number.MAX_SAFE_INTEGER, Infinity);
+  const after = tick();
+  assert.ok(after > next && after < next + 60000);
+  assert.ok(JSON.parse(readFileSync(clockFile, 'utf8')).upTo < next + 3600000, 'nor the mark it keeps');
 });
 
 test('a story written, corrected and removed in the same instant: the removal still covers the corrected text', async () => {
@@ -60,7 +66,7 @@ test('a story written, corrected and removed in the same instant: the removal st
 test('a clock that was set back: texts and removals keep their order, across a restart too', async () => {
   // As if everything so far had been stamped while the machine's clock ran an hour ahead.
   const ahead = Date.now() + 3600000;
-  seen(ahead);
+  setClock(ahead);
   const c = live();
   const first = await writeStory(c);
   assert.ok(first.asOf > ahead, 'later than what came before, whatever the wall clock says');
@@ -83,7 +89,7 @@ test('a clock that was set back: texts and removals keep their order, across a r
 
 
 test('the clock keeps a mark on disk, and after a restart starts from it', () => {
-  seen(Date.now() + 7200000); // the machine's clock ran two hours ahead, then was put right
+  setClock(Date.now() + 7200000); // the machine's clock ran two hours ahead, then was put right
   const before = tick();
   assert.ok(JSON.parse(readFileSync(clockFile, 'utf8')).upTo >= before, 'nothing later than the mark has been given out');
   restartClock(); // nothing in memory, only the file
@@ -96,12 +102,14 @@ test('the clock keeps a mark on disk, and after a restart starts from it', () =>
 const child = (dir, script) => {
   const env = { ...process.env, DATA_DIR: dir };
   delete env.NODE_TEST_CONTEXT; // the child is the app itself, on the folder it is given
-  return JSON.parse(execFileSync(process.execPath, ['--input-type=module', '-e', script], { env, cwd: path.join(import.meta.dirname, '..'), encoding: 'utf8' }).trim().split('\n').at(-1));
+  // The child's warnings and errors go to the test's own output, and an answer that cannot be read is shown as it came.
+  const out = execFileSync(process.execPath, ['--input-type=module', '-e', script], { env, cwd: path.join(import.meta.dirname, '..'), encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] });
+  try { return JSON.parse(out.trim().split('\n').at(-1)); } catch (e) { throw new Error(`the child process did not answer with JSON (${e.message}). It printed: ${JSON.stringify(out)}`); }
 };
 const saves = `
-  const { tick, seen } = await import('./src/clock.js');
+  const { tick, setClock } = await import('./src/clock.js');
   const { syncMerge, flushSync } = await import('./src/sync.js');
-  seen(Date.now() + 3600000);
+  setClock(Date.now() + 3600000);
   const asOf = tick();
   const prefs = { topics: ['world'], interests: [], described: '', general: 'balanced', count: 12, visual: 'balanced', autoplay: false, length: 'standard', skipSeen: true, speed: 1, onboarded: true };
   const out = syncMerge('owner', { enable: true, since: Date.now(), prefs, prefsAt: Date.now(), saved: [{ id: 'd-markets', headline: 'Markets today', summary: 'Figures.', topics: ['business'], status: 'confirmed', leadSource: 'US Treasury', independentSources: 1, citations: [], savedAt: Date.now(), asOf }], gone: {} });
@@ -113,7 +121,29 @@ const removes = `
   const { syncFile } = await import('./src/sync.js');
   withdrawSaved(['d-markets']);
   flushSync();
-  console.log(JSON.stringify({ saved: syncRead('owner').saved.map((e) => e.id), removedAt: JSON.parse(readFileSync(syncFile, 'utf8')).withdrawn['d-markets'] }));`;
+  console.log(JSON.stringify({ saved: syncRead('owner').saved.map((e) => e.id), removedAt: JSON.parse(readFileSync(syncFile, 'utf8')).withdrawn['d-markets'], others: JSON.parse(readFileSync(syncFile, 'utf8')).withdrawn }));`;
+test('a far-future stamp in a damaged sync file does not put the clock ahead for good', () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'aina-clock-'));
+  try {
+    child(dir, saves.replace('setClock(Date.now() + 3600000);', '')); // an ordinary save, by the wall clock
+    const file = path.join(dir, 'sync.json');
+    const far = Date.now() + 5 * 365 * 86400000;
+    const db = JSON.parse(readFileSync(file, 'utf8'));
+    for (const doc of Object.values(db.readers)) for (const e of Object.values(doc.saved)) e.asOf = far;
+    db.withdrawn = { cother1: far };
+    writeFileSync(file, JSON.stringify(db));
+    const second = child(dir, removes);
+    assert.deepEqual(second.saved, [], 'a copy whose stamp cannot be believed counts as oldest: the removal takes it');
+    // (A new process starts from the mark, which runs up to a minute ahead of the wall clock.)
+    assert.ok(second.others.cother1 < Date.now() + 120000 && second.others.cother1 > Date.now() - 60000, 'a removal dated in the future covers what there is so far, no more');
+    assert.ok(second.removedAt < Date.now() + 3600000, 'the removal is stamped by the clock as it should read');
+    assert.ok(JSON.parse(readFileSync(path.join(dir, 'clock.json'), 'utf8')).upTo < Date.now() + 3600000, 'and so is the mark');
+    // With the mark lost as well, the same holds.
+    rmSync(path.join(dir, 'clock.json'));
+    assert.ok(child(dir, removes).removedAt < Date.now() + 3600000);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 for (const [name, lose] of [['with the clock’s own mark', false], ['from the readers’ copies alone, when the mark is lost', true]]) {
   test('a new process whose wall clock is behind the stamps already given out still removes what it should: ' + name, () => {
     const dir = mkdtempSync(path.join(os.tmpdir(), 'aina-clock-'));
