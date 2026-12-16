@@ -18,7 +18,7 @@ import path from 'node:path';
 import { DATA_DIR } from './paths.js';
 import { STORY_ID } from './editions.js';
 import { onWithdrawn } from './library.js';
-import { inviteActive } from './invites.js';
+import { inviteActive, invitesLoaded } from './invites.js';
 
 const FILE = path.join(DATA_DIR, 'sync.json');
 export const SYNC = {
@@ -32,14 +32,50 @@ export const SYNC = {
   maxWithdrawn: 5000,
   retryMs: 5000,          // a save that failed is tried again after this long
 };
-const READER = /^(owner|[a-f0-9]{10})$/;
 const WORD = /^[a-z][a-z-]{0,19}$/;
 
 // readers: one copy per reader. withdrawn: stories an editor removed (id -> when), kept apart
 // from any reader's copy so the removal holds for every device, whenever it next visits.
 let db = { readers: {}, withdrawn: {} };
-const shape = (saved) => ({ readers: saved && typeof saved.readers === 'object' && saved.readers ? saved.readers : {}, withdrawn: saved && typeof saved.withdrawn === 'object' && saved.withdrawn && !Array.isArray(saved.withdrawn) ? saved.withdrawn : {} });
-try { db = shape(JSON.parse(readFileSync(FILE, 'utf8'))); } catch { /* first run */ }
+const plain = (o) => !!o && typeof o === 'object' && !Array.isArray(o);
+const whole = (n) => (Number.isFinite(n) && n > 0 ? Math.floor(n) : 0);
+/** One reader's entry as read from disk: a stop marker, or a copy with every field the code relies on. Anything else is dropped. */
+function readerFrom(d) {
+  if (!plain(d)) return null;
+  if (Number.isFinite(d.stoppedAt)) return { stoppedAt: d.stoppedAt };
+  if (!plain(d.saved) || !plain(d.gone)) return null;
+  return {
+    at: whole(d.at), prefs: plain(d.prefs) ? d.prefs : null, prefsAt: whole(d.prefsAt),
+    saved: Object.fromEntries(Object.entries(d.saved).filter(([id, e]) => STORY_ID.test(id) && plain(e) && e.id === id && Number.isFinite(e.savedAt))),
+    gone: Object.fromEntries(Object.entries(d.gone).filter(([id, at]) => STORY_ID.test(id) && Number.isFinite(at))),
+  };
+}
+/** The file's contents as the shape the code relies on. A root that is not an object is refused (null). */
+function shape(saved) {
+  if (!plain(saved)) return null;
+  const readers = plain(saved.readers) ? Object.entries(saved.readers).map(([k, d]) => [k, READER.test(k) ? readerFrom(d) : null]).filter(([, d]) => d) : [];
+  const withdrawn = plain(saved.withdrawn) ? Object.entries(saved.withdrawn).filter(([id, at]) => STORY_ID.test(id) && Number.isFinite(at)) : [];
+  return { readers: Object.fromEntries(readers), withdrawn: Object.fromEntries(withdrawn) };
+}
+// Only a missing file is a first run. One that is there but cannot be read or understood is
+// set aside under another name, never written over: it may hold every reader's copy and every
+// stop marker. If it cannot even be set aside, nothing is saved until someone has looked at it.
+let blocked = false;
+function loadFrom(file) {
+  let text;
+  try { text = readFileSync(file, 'utf8'); } catch (e) { if (e.code === 'ENOENT') return { readers: {}, withdrawn: {} }; return setAside(file, e.message); }
+  let parsed = null;
+  try { parsed = shape(JSON.parse(text)); } catch { /* not JSON */ }
+  return parsed || setAside(file, 'it is not a sync file');
+}
+function setAside(file, why) {
+  const kept = `${file}.bad-${Date.now()}`;
+  try { renameSync(file, kept); console.warn(`[sync] could not use ${file} (${why}). It was kept as ${kept}; sync starts empty.`); }
+  catch (e) { blocked = true; console.warn(`[sync] could not use ${file} (${why}) and could not set it aside (${e.message}). Nothing will be saved over it: fix or remove the file and restart.`); }
+  return { readers: {}, withdrawn: {} };
+}
+const READER = /^(owner|[a-f0-9]{10})$/;
+db = loadFrom(FILE);
 let timer = null;
 let write = (file, data) => { writeFileSync(file + '.tmp', data, { mode: 0o600 }); renameSync(file + '.tmp', file); };
 function touch(ms = 2000) { if (!timer) { timer = setTimeout(flushSync, ms); timer.unref?.(); } }
@@ -50,6 +86,7 @@ function touch(ms = 2000) { if (!timer) { timer = setTimeout(flushSync, ms); tim
 export function flushSync() {
   clearTimeout(timer);
   timer = null;
+  if (blocked) return false; // an unreadable file is still in the way (see loadFrom)
   try {
     mkdirSync(DATA_DIR, { recursive: true });
     write(FILE, JSON.stringify(db));
@@ -160,12 +197,15 @@ export function syncMerge(key, incoming, now = Date.now()) {
   // An editor's removal is not the reader's to undo: whenever the device saved it, and whether
   // or not this copy ever held it, the story is dropped and the device is told it is gone.
   for (const id of Object.keys(saved)) if (Object.hasOwn(db.withdrawn, id)) { delete saved[id]; gone[id] = now; }
-  doc.saved = Object.fromEntries(Object.values(saved).sort((a, b) => b.savedAt - a.savedAt).slice(0, SYNC.maxSaved).map((e) => [e.id, e]));
+  const newest = Object.values(saved).sort((a, b) => b.savedAt - a.savedAt);
+  doc.saved = Object.fromEntries(newest.slice(0, SYNC.maxSaved).map((e) => [e.id, e]));
+  // More than fit: the older ones are not kept here, and the device is told which, so it keeps its own copies of them.
+  const over = newest.slice(SYNC.maxSaved).map((e) => e.id);
   doc.gone = Object.fromEntries(Object.entries(gone).filter(([, at]) => at >= cutoff).sort((a, b) => b[1] - a[1]).slice(0, SYNC.maxGone));
   doc.at = now;
   db.readers[key] = doc;
   touch();
-  return { on: true, ...view(doc) };
+  return { on: true, ...view(doc), ...(over.length ? { over } : {}) };
 }
 
 /**
@@ -193,7 +233,9 @@ export function syncForget(key) {
  * does this at once (syncForget); this is the backstop for a deletion that never reached the
  * disk before a restart, so it does not depend on the invite being revoked a second time.
  */
-export function forgetInactive(active = inviteActive) {
+export function forgetInactive(active = inviteActive, known = invitesLoaded()) {
+  // If the invite list itself could not be read, every invite looks inactive. That is not a reason to delete anyone's copy.
+  if (!known) return 0;
   let n = 0;
   for (const key of Object.keys(db.readers)) if (key !== 'owner' && !active(key)) { delete db.readers[key]; n++; }
   if (n) flushSync();
@@ -236,8 +278,9 @@ export function syncStats() {
 }
 
 /** Test helpers. */
-export function resetSync() { db = { readers: {}, withdrawn: {} }; clearTimeout(timer); timer = null; }
-export function reloadSyncFromDisk() { db = shape(JSON.parse(readFileSync(FILE, 'utf8'))); }
+export function resetSync() { db = { readers: {}, withdrawn: {} }; blocked = false; clearTimeout(timer); timer = null; }
+export function reloadSyncFromDisk() { blocked = false; db = loadFrom(FILE); }
+export const syncFile = FILE;
 /** Stand in for the disk (a test makes it fail); call with no argument to put the real one back. */
 export function setSyncWriter(fn) { write = fn || ((file, data) => { writeFileSync(file + '.tmp', data, { mode: 0o600 }); renameSync(file + '.tmp', file); }); }
 export const syncSavePending = () => timer !== null;

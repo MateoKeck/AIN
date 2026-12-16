@@ -121,6 +121,9 @@ export const seen = {
 };
 
 // ---- Saved stories (kept across formats and days) ----------------------------
+// The most stories one device keeps: the same number the server keeps for a reader who syncs
+// (SYNC.maxSaved in src/sync.js), so a list never has to be cut down behind the reader's back.
+export const SAVED_MAX = 100;
 export const saved = {
   all() { return get('de:saved', {}); },
   has(id) { return !!this.all()[id]; },
@@ -133,15 +136,18 @@ export const saved = {
       const cutoff = Date.now() - 30 * 24 * 3600 * 1000;
       syncState.set({ gone: Object.fromEntries(Object.entries(gone).filter(([, at]) => at >= cutoff)) });
     }
+    else if (Object.keys(all).length >= SAVED_MAX) { emit('de:saved-full', { max: SAVED_MAX }); return false; } // full: said out loud, nothing dropped to make room
     else all[story.id] = { id: story.id, headline: story.headline, summary: story.summary, topics: story.topics, status: story.status, leadSource: story.leadSource, independentSources: story.independentSources, citations: story.citations.map((c) => ({ source: c.source, url: c.url })), savedAt: Date.now() };
     put('de:saved', all);
     emit('de:saved', { id: story.id, saved: !!all[story.id] });
     return !!all[story.id];
   },
   /** The saved list as agreed with the reader's other devices. Says which stories changed, so their buttons repaint. */
-  replace(list) {
+  replace(list, keep = []) {
     const before = this.all();
     const all = Object.fromEntries(list.map((s) => [s.id, s]));
+    // Stories the server had no room for stay on this device as they are.
+    for (const id of keep) if (before[id] && !all[id]) all[id] = before[id];
     const changed = [...new Set([...Object.keys(before), ...Object.keys(all)])].filter((id) => !before[id] !== !all[id]);
     if (!changed.length && Object.keys(all).every((id) => before[id].savedAt === all[id].savedAt)) return 0;
     put('de:saved', all);

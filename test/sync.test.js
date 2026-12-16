@@ -10,11 +10,12 @@ const { SOURCES } = await import('../src/sources.js');
 const { toArticle } = await import('../src/ingest.js');
 const { setArticles, getState } = await import('../src/pipeline.js');
 const { start, server } = await import('../src/server.js');
-const { createInvite, resetInvites, revokeInvite } = await import('../src/invites.js');
-const { resetAttempts, readerTag } = await import('../src/auth.js');
-const { SYNC, syncMerge, syncRead, syncStats, resetSync, flushSync, reloadSyncFromDisk, pruneSync, syncStop, syncForget, forgetInactive, withdrawSaved, setSyncWriter, syncSavePending } = await import('../src/sync.js');
+const { createInvite, resetInvites, revokeInvite, markInvitesUnread } = await import('../src/invites.js');
+const { resetAttempts, readerTag, serverSecret } = await import('../src/auth.js');
+const crypto = await import('node:crypto');
+const { SYNC, syncMerge, syncRead, syncStats, resetSync, flushSync, reloadSyncFromDisk, pruneSync, syncStop, syncForget, forgetInactive, withdrawSaved, setSyncWriter, syncSavePending, syncFile } = await import('../src/sync.js');
 const http = await import('node:http');
-const { readFileSync } = await import('node:fs');
+const { readFileSync, writeFileSync, readdirSync, rmSync } = await import('node:fs');
 const { join } = await import('node:path');
 const { DATA_DIR } = await import('../src/paths.js');
 const { sampleArticles } = await import('./fixtures/stories.js');
@@ -306,6 +307,81 @@ test('the app is told whose copy it would be syncing, the same on every device a
   const owner = await signIn('owner-code-for-sync');
   assert.equal((await config(owner)).syncAs, readerTag(null));
   assert.doesNotMatch(JSON.stringify(d1), /owner-code-for-sync/);
+  // Made from the server's own secret only. Changing ACCESS_CODE signs people out; it does not make them someone else.
+  const key = crypto.createHash('sha256').update(`aina-reader-tag|${serverSecret()}`).digest();
+  assert.equal(readerTag(null), crypto.createHmac('sha256', key).update('owner').digest('base64url').slice(0, 16));
+});
+
+test('more saved stories than sync carries: the newest are kept, the device is told which were not, and none is lost there', async () => {
+  const many = Array.from({ length: SYNC.maxSaved + 7 }, (_, i) => story('cm' + String(i).padStart(4, '0'), now - 100000 + i));
+  const first = (await call(dana, 'POST', { enable: true, since: now, prefs: prefs(), prefsAt: now, saved: many, gone: {} })).body;
+  assert.equal(first.saved.length, SYNC.maxSaved);
+  assert.deepEqual([...first.over].sort(), many.slice(0, 7).map((e) => e.id), 'the seven oldest are named, so the device keeps its own copies');
+  assert.ok(!first.saved.some((e) => first.over.includes(e.id)));
+  // The device sends everything again next time, and is told the same: nothing flaps.
+  const again = (await call(dana, 'POST', { since: now, prefs: prefs(), prefsAt: now, saved: many, gone: {} })).body;
+  assert.deepEqual([...again.over].sort(), [...first.over].sort());
+  // Within the limit there is nothing to report.
+  assert.equal('over' in (await call(omar, 'POST', { enable: true, since: now, prefs: prefs(), prefsAt: now, saved: many.slice(0, 5), gone: {} })).body, false);
+  // The app refuses a save beyond the same number, rather than letting a list grow that sync would have to cut.
+  const store = readFileSync(new URL('../public/store.js', import.meta.url), 'utf8');
+  assert.equal(Number(/export const SAVED_MAX = (\d+);/.exec(store)[1]), SYNC.maxSaved);
+  assert.match(store, /length >= SAVED_MAX\) \{ emit\('de:saved-full'/);
+});
+
+test('a damaged sync file is repaired entry by entry, and one that cannot be understood is set aside, never written over', async () => {
+  await call(dana, 'POST', { enable: true, since: now, prefs: prefs(), prefsAt: now, saved: [story('caaa1', now - 1000)], gone: {} });
+  flushSync();
+  const good = JSON.parse(readFileSync(syncFile, 'utf8'));
+  const danaKey = Object.keys(good.readers)[0];
+  // Edited by hand, or half-written by something else.
+  writeFileSync(syncFile, JSON.stringify({
+    readers: { ...good.readers, owner: null, '1111111111': { saved: [], gone: {} }, '2222222222': { prefs: 'x' }, '3333333333': { stoppedAt: now }, 'not a key': { saved: {}, gone: {} },
+      '4444444444': { saved: { cok1: story('cok1', now - 5), cbad1: null, cbad2: { id: 'other', savedAt: 1 }, '../x': story('cok2', now) }, gone: { cok9: now, cbad3: 'yesterday' } } },
+    withdrawn: { cgone1: now, '<x>': now, cgone2: 'never' },
+  }));
+  reloadSyncFromDisk();
+  assert.deepEqual(ids(syncRead(danaKey)), ['caaa1'], 'what was sound is kept');
+  assert.deepEqual(syncRead('owner'), { on: false });
+  assert.deepEqual(syncRead('1111111111'), { on: false });
+  assert.deepEqual(syncRead('2222222222'), { on: false });
+  assert.deepEqual(syncRead('3333333333'), { on: false }, 'a stop marker is still a stop marker');
+  assert.deepEqual(syncMerge('3333333333', { since: now - 10, prefs: prefs(), prefsAt: now }, now), { on: false, stopped: true });
+  assert.deepEqual(ids(syncRead('4444444444')), ['cok1'], 'a copy keeps its sound entries');
+  assert.deepEqual(syncRead('4444444444').gone, { cok9: now });
+  // Nothing that walks every copy trips over what was dropped.
+  assert.doesNotThrow(() => withdrawSaved(['cok1']));
+  assert.doesNotThrow(() => syncMerge('owner', { enable: true, since: now, prefs: prefs(), prefsAt: now }, now));
+  assert.deepEqual(ids(syncMerge(danaKey, { since: now, prefs: prefs(), prefsAt: now, saved: [story('cgone1', now - 1)] }, now)), ['caaa1'], 'the record of removals was read too');
+
+  // Not a sync file at all: an array, or not JSON.
+  const aside = () => readdirSync(DATA_DIR).filter((f) => f.startsWith('sync.json.bad-'));
+  const warn = console.warn; console.warn = () => {};
+  try {
+    for (const junk of ['[1,2,3]', '{"readers": {"owner": ', 'null']) {
+      for (const f of aside()) rmSync(join(DATA_DIR, f));
+      writeFileSync(syncFile, junk);
+      reloadSyncFromDisk();
+      assert.deepEqual(syncStats(), { readers: 0, savedStories: 0 });
+      assert.equal(aside().length, 1, 'the file is kept under another name');
+      assert.equal(readFileSync(join(DATA_DIR, aside()[0]), 'utf8'), junk, 'exactly as it was');
+      syncMerge('owner', { enable: true, since: now, prefs: prefs(), prefsAt: now }, now);
+      assert.equal(flushSync(), true);
+      assert.equal(readFileSync(join(DATA_DIR, aside()[0]), 'utf8'), junk, 'and saving afterwards does not touch it');
+    }
+  } finally { console.warn = warn; for (const f of aside()) rmSync(join(DATA_DIR, f)); }
+});
+
+test('copies are never deleted on the strength of an invite list that could not be read', async () => {
+  await call(dana, 'POST', { enable: true, since: now, prefs: prefs(), prefsAt: now, saved: [story('caaa1', now - 1000)], gone: {} });
+  await call(omar, 'POST', { enable: true, since: now, prefs: prefs(), prefsAt: now, saved: [], gone: {} });
+  // As at a startup where invites.json was unreadable: every invite looks inactive.
+  markInvitesUnread();
+  assert.equal(forgetInactive(() => false), 0, 'nothing is concluded from that');
+  assert.equal(syncStats().readers, 2);
+  resetInvites(); // read properly again, and now truly empty: both copies belong to invites that no longer exist
+  assert.equal(forgetInactive(), 2);
+  assert.equal(syncStats().readers, 0);
 });
 
 test('there is room for a fixed number of readers, and the answer says so', () => {

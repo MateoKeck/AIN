@@ -23,7 +23,12 @@ export const INVITE_ID = /^[a-f0-9]{10}$/;
 
 const shape = (saved = {}) => ({ invites: Array.isArray(saved.invites) ? saved.invites.filter((i) => i && INVITE_ID.test(i.id) && typeof i.hash === 'string') : [] });
 let db = shape();
-try { db = shape(JSON.parse(readFileSync(FILE, 'utf8'))); } catch { /* none yet */ }
+// Whether the list was read. No file yet is an empty list; a file that is there but cannot be
+// read or understood is not: nothing may be concluded from invites that merely failed to load.
+let loaded = true;
+try { db = shape(JSON.parse(readFileSync(FILE, 'utf8'))); }
+catch (e) { loaded = e.code === 'ENOENT'; if (!loaded) console.warn(`[invites] could not read ${FILE}: ${e.message}`); }
+export const invitesLoaded = () => loaded;
 let byHash = new Map();
 let byId = new Map();
 function index() {
@@ -141,6 +146,8 @@ export function listInvites() {
 }
 
 /** Test helpers. */
-export function resetInvites() { clearTimeout(timer); timer = null; dirty = false; failures = 0; db = shape(); index(); }
+export function resetInvites() { clearTimeout(timer); timer = null; dirty = false; failures = 0; db = shape(); loaded = true; index(); }
 /** What a restart would find: the file as it is, without saving first. */
-export function reloadInvitesFromDisk() { db = shape(JSON.parse(readFileSync(FILE, 'utf8'))); index(); }
+export function reloadInvitesFromDisk() { db = shape(JSON.parse(readFileSync(FILE, 'utf8'))); loaded = true; index(); }
+/** Test helper: as if the invite file had been unreadable at startup. */
+export function markInvitesUnread() { loaded = false; }
