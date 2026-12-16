@@ -198,6 +198,8 @@ copy belongs to whoever signed in, an invite id or the owner's code. `src/sync.j
 | Stopping | `DELETE /api/sync` deletes the copy at once and leaves only a marker, so the reader's other devices stop at their next visit and keep what they have. Revoking an invite deletes that reader's copy outright, and a request of theirs still arriving is refused. A deletion counts once it is on disk: if the write fails the caller is told, it is retried until it succeeds, and at startup any copy whose invite is no longer active is deleted. |
 | Takedowns | When an editor removes a story or a publisher, the library tells the sync store (`onWithdrawn`): the story leaves every reader's saved list on the server and each device drops its own copy at its next visit. The removal is also remembered by itself for 180 days, so a device that was offline, or a later save, cannot bring the story back. |
 | Abuse | Changes need a session and must come from one of the app's own pages. One request is capped at 400 KB, a reader at 100 saved stories, the store at 600 readers. |
+| More than fits | A device keeps at most 100 saved stories and says so when it is full. If a reader's devices hold more than 100 between them, the newest 100 are carried and each device is told which of its own were not (`over`), so it keeps them: nothing is dropped unannounced. |
+| The file | `data/sync.json` is read entry by entry: anything that is not the expected shape is dropped, the rest is kept. A file that cannot be read or is not a sync file is renamed `sync.json.bad-<time>` rather than written over. Copies are never deleted for inactive invites when the invite list itself could not be read. |
 
 ## Measuring cost
 

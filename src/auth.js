@@ -176,7 +176,8 @@ export const FEED_TOKEN = /^(owner|[a-f0-9]{10})\.[A-Za-z0-9_-]{32}$/;
  * else then signs in on does not carry on syncing as the first person. It reveals neither the
  * invite id nor any code.
  */
-export const readerTag = (invite = null) => crypto.createHmac('sha256', FEED_SECRET).update('reader-tag|' + (invite || 'owner')).digest('base64url').slice(0, 16);
+const TAG_KEY = crypto.createHash('sha256').update(`aina-reader-tag|${BASE}`).digest(); // not the access code: changing that signs people out, it does not make them someone else
+export const readerTag = (invite = null) => crypto.createHmac('sha256', TAG_KEY).update(invite || 'owner').digest('base64url').slice(0, 16);
 /** The feed token for the owner (invite null) or for one invited reader. */
 export const feedToken = (invite = null) => { const who = invite || 'owner'; return `${who}.${signFeed(who)}`; };
 /** Whose feed a token opens: { invite: null }, { invite: id } while that invite is active, or null. */

@@ -54,10 +54,11 @@ async function visit({ enable = false, quiet = false } = {}) {
   // Something changed here while the request was out: what came back is already stale. Send again.
   if (mark !== edits) { schedule(); return {}; }
   const prefsChanged = doc.prefs ? prefs.adopt(doc.prefs, doc.prefsAt) : false;
-  const savedChanged = saved.replace(doc.saved) > 0;
+  const over = Array.isArray(doc.over) ? doc.over : [];
+  const savedChanged = saved.replace(doc.saved, over) > 0;
   syncState.set({ gone: doc.gone });
-  if ((prefsChanged || savedChanged) && !quiet) tell({ prefsChanged, savedChanged });
-  return { prefsChanged, savedChanged };
+  if ((prefsChanged || savedChanged || over.length) && !quiet) tell({ prefsChanged, savedChanged, over: over.length });
+  return { prefsChanged, savedChanged, over: over.length };
 }
 
 /** One visit at a time; a failed visit is simply tried again at the next change or return to the tab. */
