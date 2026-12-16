@@ -58,13 +58,21 @@ function beyond(edition, profile, have = new Set(storiesOf(edition).map((s) => s
  */
 export async function moreFor(profile, { offset = 0, limit = MORE_PAGE, seen = null } = {}) {
   const edition = await editionFor(profile);
-  const rest = beyond(edition, profile); // outside the edition as it is now
-  let left;
-  if (seen) left = beyond(edition, profile, new Set(seen)); // outside what this reader's page shows
-  else left = rest.slice(Math.min(Math.max(0, Math.floor(offset) || 0), rest.length));
+  // One list, and every number in the answer is counted from it. For a caller that counts, it is
+  // everything outside the edition as it is now. For one that names what it has, it is everything
+  // outside the part of the edition its page shows: a story that joined the edition later belongs
+  // to the list, because that reader has not been given it.
+  let pool, left;
+  if (seen) {
+    const have = new Set(seen);
+    pool = beyond(edition, profile, new Set(storiesOf(edition).map((s) => s.id).filter((id) => have.has(id))));
+    left = pool.filter((c) => !have.has(c.id));
+  } else {
+    pool = beyond(edition, profile);
+    left = pool.slice(Math.min(Math.max(0, Math.floor(offset) || 0), pool.length));
+  }
   const stories = await Promise.all(left.slice(0, limit).map(writeStory));
-  const shown = seen ? rest.filter((c) => seen.includes(c.id)).length : rest.length - left.length;
-  return { editionId: edition.id, offset: shown, stories, total: rest.length, remaining: left.length - stories.length };
+  return { editionId: edition.id, offset: pool.length - left.length, stories, total: pool.length, remaining: left.length - stories.length };
 }
 
 /** How many stories "Continue reading" would offer, without writing any of them. */
